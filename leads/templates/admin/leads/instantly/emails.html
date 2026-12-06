@@ -1,0 +1,126 @@
+{% extends "admin/leads/instantly/_base.html" %}
+
+{% block instantly_content %}
+<div class="ih-grid-kpi">
+  <div class="ih-kpi">
+    <div class="ih-kpi-label">Unread Unibox Messages</div>
+    <div class="ih-kpi-val">{{ unread_count|default:"0" }}</div>
+  </div>
+  <div class="ih-kpi">
+    <div class="ih-kpi-label">Loaded Messages</div>
+    <div class="ih-kpi-val">{{ emails_items|length }}</div>
+  </div>
+</div>
+
+<div class="ih-card">
+  <div class="ih-card-header">
+    <h3 class="ih-card-title">📥 Unibox Messages</h3>
+    <form method="get" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+      <input class="ih-input" name="search" value="{{ search }}" placeholder="Search subject/lead..." style="width:180px;">
+      <select class="ih-select" name="campaign_id" style="width:190px;">
+        <option value="">All Campaigns</option>
+        {% for c in campaigns_items %}
+        <option value="{{ c.id }}" {% if c.id == campaign_id %}selected{% endif %}>{{ c.name }}</option>
+        {% endfor %}
+      </select>
+      <label style="font-size:12.5px;"><input type="checkbox" name="is_unread" value="true" {% if unread_only %}checked{% endif %}> Unread only</label>
+      <button type="submit" class="ih-btn ih-btn-primary ih-btn-sm">Filter</button>
+    </form>
+  </div>
+  <div class="ih-table-wrap">
+    <table class="ih-table">
+      <thead><tr><th>Subject</th><th>From &rarr; To</th><th>Lead</th><th>Thread</th><th>Actions</th></tr></thead>
+      <tbody>
+        {% for m in emails_items %}
+        <tr>
+          <td>
+            <strong>{{ m.subject|default:"(No subject)" }}</strong>
+            {% if m.is_unread %}<span class="ih-badge ih-badge-indigo">Unread</span>{% endif %}
+            <div style="font-size:12px;color:var(--body-quiet-color);">{{ m.content_preview|default:""|truncatechars:90 }}</div>
+          </td>
+          <td class="ih-mono" style="font-size:11.5px;">{{ m.from_address_email|default:"—" }} &rarr; {{ m.to_address_email_list|default:"—" }}</td>
+          <td class="ih-mono">{{ m.lead|default:"—" }}</td>
+          <td class="ih-mono">{{ m.thread_id|default:"—"|truncatechars:14 }}</td>
+          <td style="white-space:nowrap;display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="ih-btn ih-btn-ghost ih-btn-sm" onclick="ihExecute('emails.get', {email_id:'{{ m.id|escapejs }}'}, {button:this})">Read</button>
+            <button type="button" class="ih-btn ih-btn-primary ih-btn-sm" onclick="openReplyModal('{{ m.id|escapejs }}', '{{ m.eaccount|default:''|escapejs }}', '{{ m.subject|default:''|escapejs }}')">Reply</button>
+            {% if m.thread_id %}
+            <button type="button" class="ih-btn ih-btn-success ih-btn-sm" onclick="ihExecute('emails.mark_thread_read', {thread_id:'{{ m.thread_id|escapejs }}'}, {button:this, reload:true})">Mark Thread Read</button>
+            {% endif %}
+            <button type="button" class="ih-btn ih-btn-danger ih-btn-sm" onclick="if(confirm('Delete email?')) ihExecute('emails.delete', {email_id:'{{ m.id|escapejs }}'}, {button:this, reload:true})">Delete</button>
+          </td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="5" style="color:var(--body-quiet-color);">No emails found.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="ih-card">
+  <div class="ih-card-header"><h3 class="ih-card-title">🧪 Send Test Email</h3></div>
+  <form onsubmit="return submitTestEmail(event)">
+    <div class="ih-form-grid">
+      <div class="ih-field">
+        <label>From Account *</label>
+        <input class="ih-input" id="te-eaccount" list="acc-list" required placeholder="sender@domain.com">
+        <datalist id="acc-list">
+          {% for a in accounts_items %}<option value="{{ a.email }}">{% endfor %}
+        </datalist>
+      </div>
+      <div class="ih-field"><label>To Email(s) *</label><input class="ih-input" id="te-to" required placeholder="you@domain.com"></div>
+      <div class="ih-field"><label>Subject *</label><input class="ih-input" id="te-subject" required value="Instantly Test Email"></div>
+    </div>
+    <div class="ih-field"><label>HTML Body</label><textarea class="ih-textarea" id="te-body"><p>Hello from Cozy Content Admin!</p></textarea></div>
+    <button type="submit" class="ih-btn ih-btn-primary" id="te-btn">Send Test Email</button>
+  </form>
+</div>
+
+<div class="ih-modal-backdrop" id="reply-modal">
+  <div class="ih-modal">
+    <div class="ih-card-header">
+      <h3 class="ih-card-title">↩️ Reply to Email</h3>
+      <button type="button" class="ih-btn ih-btn-ghost ih-btn-sm" onclick="document.getElementById('reply-modal').classList.remove('open')">Close</button>
+    </div>
+    <form onsubmit="return submitReply(event)">
+      <input type="hidden" id="rp-uuid">
+      <div class="ih-field"><label>Sending Account (eaccount) *</label><input class="ih-input" id="rp-eaccount" list="acc-list" required></div>
+      <div class="ih-field"><label>Subject *</label><input class="ih-input" id="rp-subject" required></div>
+      <div class="ih-field"><label>HTML Reply *</label><textarea class="ih-textarea" id="rp-body" required></textarea></div>
+      <button type="submit" class="ih-btn ih-btn-primary" id="rp-btn">Send Reply</button>
+    </form>
+  </div>
+</div>
+{% endblock %}
+
+{% block instantly_scripts %}
+<script>
+  function openReplyModal(uuid, eaccount, subject) {
+    document.getElementById("rp-uuid").value = uuid;
+    document.getElementById("rp-eaccount").value = eaccount;
+    document.getElementById("rp-subject").value = subject.startsWith("Re:") ? subject : ("Re: " + subject);
+    document.getElementById("reply-modal").classList.add("open");
+  }
+  async function submitReply(e) {
+    e.preventDefault();
+    await ihExecute("emails.reply", {
+      reply_to_uuid: document.getElementById("rp-uuid").value,
+      eaccount: document.getElementById("rp-eaccount").value.trim(),
+      subject: document.getElementById("rp-subject").value.trim(),
+      body: { html: document.getElementById("rp-body").value },
+    }, { button: document.getElementById("rp-btn"), reload: true });
+    return false;
+  }
+  async function submitTestEmail(e) {
+    e.preventDefault();
+    await ihExecute("emails.test", {
+      eaccount: document.getElementById("te-eaccount").value.trim(),
+      to_address_email_list: document.getElementById("te-to").value.trim(),
+      subject: document.getElementById("te-subject").value.trim(),
+      body: { html: document.getElementById("te-body").value },
+    }, { button: document.getElementById("te-btn") });
+    return false;
+  }
+</script>
+{% endblock %}

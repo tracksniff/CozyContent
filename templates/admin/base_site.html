@@ -1,0 +1,108 @@
+{% extends "admin/base.html" %}
+
+{% block title %}{% if subtitle %}{{ subtitle }} | {% endif %}{{ title }} | Cozy Content Admin{% endblock %}
+
+{% block extrastyle %}
+{{ block.super }}
+<style>
+  :root {
+    --cc-accent: #4f46e5;
+    --cc-accent-hover: #4338ca;
+    --cc-accent-soft: rgba(79, 70, 229, 0.12);
+    --cc-success: #10b981;
+    --cc-warning: #f59e0b;
+    --cc-danger: #ef4444;
+    --cc-radius: 10px;
+  }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+  }
+
+  #header {
+    background: linear-gradient(135deg, #1e1b4b 0%, #312e81 55%, #3730a3 100%) !important;
+    color: #fff;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: 0 2px 12px rgba(15, 23, 42, 0.16);
+    padding: 12px 24px;
+  }
+
+  #site-name a {
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    font-size: 18px;
+    color: #fff !important;
+  }
+
+  .cc-header-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.14);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    color: #fff !important;
+    font-size: 12px;
+    font-weight: 600;
+    text-decoration: none !important;
+    margin-left: 14px;
+    transition: background 0.15s ease, transform 0.15s ease;
+  }
+  .cc-header-pill:hover {
+    background: rgba(255, 255, 255, 0.24);
+    transform: translateY(-1px);
+  }
+
+  div.breadcrumbs {
+    background: var(--darkened-bg);
+    border-bottom: 1px solid var(--hairline-color);
+    padding: 10px 24px;
+    font-size: 13px;
+  }
+
+  .module {
+    border-radius: var(--cc-radius) !important;
+    overflow: hidden;
+    border: 1px solid var(--hairline-color) !important;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.05);
+  }
+
+  .module h2, .module caption, .inline-group h2 {
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    padding: 10px 14px;
+  }
+
+  .button, input[type=submit], input[type=button], .submit-row input, a.button {
+    border-radius: 7px !important;
+    font-weight: 600;
+    transition: opacity 0.15s ease, transform 0.1s ease;
+  }
+
+  .object-tools a {
+    border-radius: 999px !important;
+    padding: 6px 14px !important;
+    font-weight: 600 !important;
+  }
+
+  #changelist table thead th {
+    font-weight: 600;
+    text-transform: uppercase;
+    font-size: 11px;
+    letter-spacing: 0.04em;
+  }
+</style>
+{% endblock %}
+
+{% block branding %}
+<div id="site-name" style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;">
+  <a href="{% url 'admin:index' %}">{{ site_header|default:"Cozy Content Admin" }}</a>
+  {% if user.is_staff %}
+  <a href="/admin/leads/" class="cc-header-pill">⚡ Leads &amp; Instantly Hub</a>
+  {% endif %}
+</div>
+{% if user.is_anonymous %}
+  {% include "admin/color_theme_toggle.html" %}
+{% endif %}
+{% endblock %}

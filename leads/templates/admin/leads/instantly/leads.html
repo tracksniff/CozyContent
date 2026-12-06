@@ -1,0 +1,423 @@
+{% extends "admin/leads/instantly/_base.html" %}
+
+{% block instantly_content %}
+<div class="ih-grid-2">
+  <!-- Create Single Lead -->
+  <div class="ih-card">
+    <div class="ih-card-header">
+      <h3 class="ih-card-title">➕ Add Single Lead</h3>
+    </div>
+    <form onsubmit="return submitCreateLead(event)">
+      <div class="ih-form-grid">
+        <div class="ih-field">
+          <label>Email *</label>
+          <input class="ih-input" id="cl-email" type="email" required placeholder="owner@business.co.uk">
+        </div>
+        <div class="ih-field">
+          <label>Campaign</label>
+          <select class="ih-select" id="cl-campaign">
+            <option value="">-- Optional --</option>
+            {% for c in campaigns_items %}
+            <option value="{{ c.id }}" {% if c.id == campaign_filter or c.id == default_campaign_id %}selected{% endif %}>{{ c.name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="ih-field">
+          <label>Lead List</label>
+          <select class="ih-select" id="cl-list">
+            <option value="">-- Optional --</option>
+            {% for l in lead_lists_items %}
+            <option value="{{ l.id }}" {% if l.id == list_filter %}selected{% endif %}>{{ l.name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="ih-field">
+          <label>First Name</label>
+          <input class="ih-input" id="cl-first">
+        </div>
+        <div class="ih-field">
+          <label>Last Name</label>
+          <input class="ih-input" id="cl-last">
+        </div>
+        <div class="ih-field">
+          <label>Company Name</label>
+          <input class="ih-input" id="cl-company">
+        </div>
+        <div class="ih-field">
+          <label>Website</label>
+          <input class="ih-input" id="cl-website" placeholder="https://...">
+        </div>
+        <div class="ih-field">
+          <label>Phone</label>
+          <input class="ih-input" id="cl-phone">
+        </div>
+      </div>
+      <div class="ih-field">
+        <label>Custom Variables JSON (optional)</label>
+        <input class="ih-input ih-mono" id="cl-vars" placeholder='{"preview_url": "https://preview.cosycontent.com/acme"}'>
+      </div>
+      <button type="submit" class="ih-btn ih-btn-primary" id="cl-btn">Create Lead</button>
+    </form>
+  </div>
+
+  <!-- Bulk Add JSON Leads -->
+  <div class="ih-card">
+    <div class="ih-card-header">
+      <h3 class="ih-card-title">📦 Bulk Add Leads (<code>POST /leads/add</code>)</h3>
+    </div>
+    <form onsubmit="return submitBulkAdd(event)">
+      <div class="ih-form-grid">
+        <div class="ih-field">
+          <label>Target Campaign</label>
+          <select class="ih-select" id="ba-campaign">
+            <option value="">-- Choose Campaign --</option>
+            {% for c in campaigns_items %}
+            <option value="{{ c.id }}" {% if c.id == campaign_filter or c.id == default_campaign_id %}selected{% endif %}>{{ c.name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="ih-field">
+          <label>Or Target List</label>
+          <select class="ih-select" id="ba-list">
+            <option value="">-- Choose List --</option>
+            {% for l in lead_lists_items %}
+            <option value="{{ l.id }}">{{ l.name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+      <div class="ih-field">
+        <label>Leads JSON Array</label>
+        <textarea class="ih-textarea" id="ba-leads">[
+  {
+    "email": "hello@example.co.uk",
+    "first_name": "Sam",
+    "company_name": "Example Plumbing",
+    "custom_variables": {"category": "plumbing", "location": "Luton"}
+  }
+]</textarea>
+      </div>
+      <button type="submit" class="ih-btn ih-btn-success" id="ba-btn">Upload Leads Batch</button>
+    </form>
+  </div>
+</div>
+
+<!-- Push Local CozyContent Businesses -->
+<div class="ih-card">
+  <div class="ih-card-header">
+    <h3 class="ih-card-title">🏢 Push Local CozyContent Businesses to Instantly</h3>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <select class="ih-select" id="push-campaign-id" style="width:auto;min-width:220px;">
+        <option value="">Default env INSTANTLY_CAMPAIGN_ID</option>
+        {% for c in campaigns_items %}
+        <option value="{{ c.id }}">{{ c.name }}</option>
+        {% endfor %}
+      </select>
+      <label style="font-size:12.5px;display:inline-flex;align-items:center;gap:5px;">
+        <input type="checkbox" id="push-require-preview" checked> Require/Refresh Website Preview
+      </label>
+      <button type="button" class="ih-btn ih-btn-primary" onclick="pushSelectedBusinesses(this)">Push Selected Businesses</button>
+    </div>
+  </div>
+  <div class="ih-table-wrap" style="max-height:280px;overflow-y:auto;">
+    <table class="ih-table">
+      <thead>
+        <tr>
+          <th><input type="checkbox" onclick="document.querySelectorAll('.biz-cb').forEach(cb => cb.checked = this.checked)"></th>
+          <th>Business</th>
+          <th>Email</th>
+          <th>Category / Location</th>
+          <th>Mobile Score</th>
+          <th>Uploaded?</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for b in local_businesses %}
+        <tr>
+          <td><input type="checkbox" class="biz-cb" value="{{ b.pk }}"></td>
+          <td><strong>{{ b.name }}</strong></td>
+          <td class="ih-mono">{{ b.email }}</td>
+          <td>{{ b.category }} &middot; {{ b.location }}</td>
+          <td>{{ b.pagespeed_mobile_performance|default:"—" }}</td>
+          <td>
+            {% if b.instantly_added_at %}<span class="ih-badge ih-badge-green">Added</span>
+            {% else %}<span class="ih-badge ih-badge-amber">Ready</span>{% endif %}
+          </td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="6" style="color:var(--body-quiet-color);">No eligible local businesses with emails found.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Search & List Leads -->
+<div class="ih-card">
+  <div class="ih-card-header">
+    <h3 class="ih-card-title">👥 Instantly Leads ({{ leads_items|length }})</h3>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button type="button" class="ih-btn ih-btn-warn ih-btn-sm" onclick="bulkMoveSelected(this)">Move Selected</button>
+      <button type="button" class="ih-btn ih-btn-danger ih-btn-sm" onclick="bulkDeleteSelected(this)">Bulk Delete Selected</button>
+      {% if next_starting_after %}
+      <a href="?starting_after={{ next_starting_after }}&campaign={{ campaign_filter }}&list_id={{ list_filter }}&search={{ search }}" class="ih-btn ih-btn-ghost ih-btn-sm">Next Page &rarr;</a>
+      {% endif %}
+    </div>
+  </div>
+
+  <form method="get" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-bottom:14px;">
+    <div class="ih-field" style="min-width:190px;margin-bottom:0;">
+      <label>Search (email / name / company)</label>
+      <input class="ih-input" name="search" value="{{ search }}" placeholder="Search leads...">
+    </div>
+    <div class="ih-field" style="min-width:180px;margin-bottom:0;">
+      <label>Campaign</label>
+      <select class="ih-select" name="campaign">
+        <option value="">All Campaigns</option>
+        {% for c in campaigns_items %}
+        <option value="{{ c.id }}" {% if c.id == campaign_filter %}selected{% endif %}>{{ c.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="ih-field" style="min-width:160px;margin-bottom:0;">
+      <label>Lead List</label>
+      <select class="ih-select" name="list_id">
+        <option value="">All Lists</option>
+        {% for l in lead_lists_items %}
+        <option value="{{ l.id }}" {% if l.id == list_filter %}selected{% endif %}>{{ l.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <button type="submit" class="ih-btn ih-btn-primary">Search</button>
+    <a href="/admin/leads/instantly/leads/" class="ih-btn ih-btn-ghost">Reset</a>
+  </form>
+
+  <div class="ih-table-wrap">
+    <table class="ih-table">
+      <thead>
+        <tr>
+          <th><input type="checkbox" onclick="document.querySelectorAll('.lead-cb').forEach(cb => cb.checked = this.checked)"></th>
+          <th>Email</th>
+          <th>Name / Company</th>
+          <th>Interest</th>
+          <th>Status</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for lead in leads_items %}
+        <tr>
+          <td><input type="checkbox" class="lead-cb" value="{{ lead.id }}"></td>
+          <td class="ih-mono">
+            <strong>{{ lead.email }}</strong>
+            <div style="color:var(--body-quiet-color);font-size:11px;">{{ lead.id }}</div>
+          </td>
+          <td>{{ lead.first_name|default:"" }} {{ lead.last_name|default:"" }} {% if lead.company_name %}&middot; <strong>{{ lead.company_name }}</strong>{% endif %}</td>
+          <td>{{ lead.lt_interest_status|default:"0" }}</td>
+          <td>{{ lead.status|default:"—" }}</td>
+          <td style="white-space:nowrap;display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="ih-btn ih-btn-primary ih-btn-sm" onclick="openEditLeadModal('{{ lead.id|escapejs }}')">Edit / Update</button>
+            <button type="button" class="ih-btn ih-btn-ghost ih-btn-sm" onclick="ihExecute('leads.get', {lead_id:'{{ lead.id|escapejs }}'}, {button:this})">Inspect</button>
+            <button type="button" class="ih-btn ih-btn-danger ih-btn-sm" onclick="if(confirm('Delete lead {{ lead.email|escapejs }}?')) ihExecute('leads.delete', {lead_id:'{{ lead.id|escapejs }}'}, {button:this, reload:true})">Delete</button>
+          </td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="6" style="color:var(--body-quiet-color);">No leads returned for this filter.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Advanced Lead Operations -->
+<div class="ih-grid-2">
+  <div class="ih-card">
+    <div class="ih-card-header"><h3 class="ih-card-title">🏷️ Update Interest Status</h3></div>
+    <div class="ih-form-grid">
+      <div class="ih-field"><label>Lead Email</label><input class="ih-input" id="is-email" placeholder="lead@company.com"></div>
+      <div class="ih-field"><label>Interest Value (-1=Not Interested, 0=Neutral, 1=Interested, 2=Meeting)</label><input class="ih-input" id="is-val" type="number" value="1"></div>
+      <div class="ih-field"><label>Campaign ID (optional)</label><input class="ih-input" id="is-camp"></div>
+    </div>
+    <button type="button" class="ih-btn ih-btn-primary" onclick="updateInterestStatus(this)">Update Interest</button>
+  </div>
+
+  <div class="ih-card">
+    <div class="ih-card-header"><h3 class="ih-card-title">🔀 Merge / Subsequence Actions</h3></div>
+    <div class="ih-form-grid">
+      <div class="ih-field"><label>Source Lead ID</label><input class="ih-input" id="mg-src"></div>
+      <div class="ih-field"><label>Destination Lead ID / Subsequence ID</label><input class="ih-input" id="mg-dst"></div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button type="button" class="ih-btn ih-btn-ghost" onclick="ihExecute('leads.merge', {lead_id:document.getElementById('mg-src').value.trim(), destination_lead_id:document.getElementById('mg-dst').value.trim()}, {button:this})">Merge Leads</button>
+      <button type="button" class="ih-btn ih-btn-ghost" onclick="ihExecute('leads.move_subsequence', {id:document.getElementById('mg-src').value.trim(), subsequence_id:document.getElementById('mg-dst').value.trim()}, {button:this})">Move to Subsequence</button>
+      <button type="button" class="ih-btn ih-btn-warn" onclick="ihExecute('leads.remove_subsequence', {id:document.getElementById('mg-src').value.trim()}, {button:this})">Remove from Subsequence</button>
+    </div>
+  </div>
+</div>
+
+<!-- Edit Lead Modal -->
+<div class="ih-modal-backdrop" id="edit-lead-modal">
+  <div class="ih-modal">
+    <div class="ih-card-header">
+      <h3 class="ih-card-title">✏️ Update Lead (<span id="el-id-label" class="ih-mono"></span>)</h3>
+      <button type="button" class="ih-btn ih-btn-ghost ih-btn-sm" onclick="closeEditLeadModal()">Close</button>
+    </div>
+    <form onsubmit="return submitEditLead(event)">
+      <input type="hidden" id="el-id">
+      <div class="ih-form-grid">
+        <div class="ih-field"><label>First Name</label><input class="ih-input" id="el-first"></div>
+        <div class="ih-field"><label>Last Name</label><input class="ih-input" id="el-last"></div>
+        <div class="ih-field"><label>Company Name</label><input class="ih-input" id="el-company"></div>
+        <div class="ih-field"><label>Phone</label><input class="ih-input" id="el-phone"></div>
+        <div class="ih-field"><label>Website</label><input class="ih-input" id="el-website"></div>
+        <div class="ih-field"><label>Interest Status</label><input class="ih-input" id="el-interest" type="number"></div>
+      </div>
+      <div class="ih-field"><label>Personalization</label><input class="ih-input" id="el-personalization"></div>
+      <div class="ih-field"><label>Custom Variables JSON</label><textarea class="ih-textarea" id="el-vars"></textarea></div>
+      <button type="submit" class="ih-btn ih-btn-primary" id="el-save-btn">Save Lead Changes (PATCH)</button>
+    </form>
+  </div>
+</div>
+{% endblock %}
+
+{% block instantly_scripts %}
+<script>
+  async function submitCreateLead(e) {
+    e.preventDefault();
+    const btn = document.getElementById("cl-btn");
+    const params = {
+      email: document.getElementById("cl-email").value.trim(),
+      campaign: document.getElementById("cl-campaign").value || null,
+      list_id: document.getElementById("cl-list").value || null,
+      first_name: document.getElementById("cl-first").value.trim() || null,
+      last_name: document.getElementById("cl-last").value.trim() || null,
+      company_name: document.getElementById("cl-company").value.trim() || null,
+      website: document.getElementById("cl-website").value.trim() || null,
+      phone: document.getElementById("cl-phone").value.trim() || null,
+    };
+    const varsRaw = document.getElementById("cl-vars").value.trim();
+    if (varsRaw) {
+      try { params.custom_variables = JSON.parse(varsRaw); }
+      catch (err) { ihToast("Invalid custom variables JSON: " + err.message, false); return false; }
+    }
+    await ihExecute("leads.create", params, { button: btn, reload: true });
+    return false;
+  }
+
+  async function submitBulkAdd(e) {
+    e.preventDefault();
+    const btn = document.getElementById("ba-btn");
+    let leadsArr;
+    try { leadsArr = JSON.parse(document.getElementById("ba-leads").value); }
+    catch (err) { ihToast("Invalid JSON array: " + err.message, false); return false; }
+    const params = {
+      leads: leadsArr,
+      campaign_id: document.getElementById("ba-campaign").value || null,
+      list_id: document.getElementById("ba-list").value || null,
+    };
+    await ihExecute("leads.add", params, { button: btn, reload: true });
+    return false;
+  }
+
+  async function pushSelectedBusinesses(btn) {
+    const ids = Array.from(document.querySelectorAll(".biz-cb:checked")).map(el => parseInt(el.value, 10));
+    if (!ids.length) return ihToast("Select at least one local business", false);
+    btn.disabled = true;
+    const prev = btn.textContent;
+    btn.textContent = "Pushing...";
+    try {
+      const resp = await fetch("/admin/leads/instantly/api/push-businesses/", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRFToken": ihGetCsrfToken() },
+        body: JSON.stringify({
+          business_ids: ids,
+          campaign_id: document.getElementById("push-campaign-id").value || "",
+          require_preview: document.getElementById("push-require-preview").checked,
+        }),
+      });
+      const json = await resp.json();
+      if (!resp.ok || !json.ok) {
+        ihToast(json.error || "Push failed", false);
+        ihShowResponse("push-businesses (ERROR)", json);
+      } else {
+        ihToast("Finished pushing " + ids.length + " business(es)", true);
+        ihShowResponse("push-businesses", json.results);
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prev;
+    }
+  }
+
+  async function openEditLeadModal(leadId) {
+    const data = await ihExecute("leads.get", { lead_id: leadId }, { showResponse: false });
+    if (!data) return;
+    document.getElementById("el-id").value = leadId;
+    document.getElementById("el-id-label").textContent = leadId;
+    document.getElementById("el-first").value = data.first_name || "";
+    document.getElementById("el-last").value = data.last_name || "";
+    document.getElementById("el-company").value = data.company_name || "";
+    document.getElementById("el-phone").value = data.phone || "";
+    document.getElementById("el-website").value = data.website || "";
+    document.getElementById("el-interest").value = data.lt_interest_status ?? "";
+    document.getElementById("el-personalization").value = data.personalization || "";
+    document.getElementById("el-vars").value = JSON.stringify(data.payload || data.custom_variables || {}, null, 2);
+    document.getElementById("edit-lead-modal").classList.add("open");
+  }
+
+  function closeEditLeadModal() {
+    document.getElementById("edit-lead-modal").classList.remove("open");
+  }
+
+  async function submitEditLead(e) {
+    e.preventDefault();
+    const btn = document.getElementById("el-save-btn");
+    const params = {
+      lead_id: document.getElementById("el-id").value,
+      first_name: document.getElementById("el-first").value.trim() || null,
+      last_name: document.getElementById("el-last").value.trim() || null,
+      company_name: document.getElementById("el-company").value.trim() || null,
+      phone: document.getElementById("el-phone").value.trim() || null,
+      website: document.getElementById("el-website").value.trim() || null,
+      personalization: document.getElementById("el-personalization").value.trim() || null,
+    };
+    const interest = document.getElementById("el-interest").value.trim();
+    if (interest !== "") params.lt_interest_status = parseInt(interest, 10);
+    const varsRaw = document.getElementById("el-vars").value.trim();
+    if (varsRaw) {
+      try { params.custom_variables = JSON.parse(varsRaw); }
+      catch (err) { ihToast("Invalid custom variables JSON: " + err.message, false); return false; }
+    }
+    await ihExecute("leads.update", params, { button: btn, reload: true });
+    return false;
+  }
+
+  function bulkDeleteSelected(btn) {
+    const ids = Array.from(document.querySelectorAll(".lead-cb:checked")).map(el => el.value);
+    if (!ids.length) return ihToast("Select at least one lead", false);
+    if (!confirm("Bulk delete " + ids.length + " selected leads?")) return;
+    ihExecute("leads.bulk_delete", { ids }, { button: btn, reload: true });
+  }
+
+  function bulkMoveSelected(btn) {
+    const ids = Array.from(document.querySelectorAll(".lead-cb:checked")).map(el => el.value);
+    if (!ids.length) return ihToast("Select at least one lead", false);
+    const toCampaign = prompt("Enter destination Campaign ID (leave blank to move to a List ID):");
+    if (toCampaign === null) return;
+    if (toCampaign.trim()) {
+      ihExecute("leads.move", { ids, to_campaign_id: toCampaign.trim() }, { button: btn });
+    } else {
+      const toList = prompt("Enter destination List ID:");
+      if (toList && toList.trim()) ihExecute("leads.move", { ids, to_list_id: toList.trim() }, { button: btn });
+    }
+  }
+
+  function updateInterestStatus(btn) {
+    const lead_email = document.getElementById("is-email").value.trim();
+    const interest_value = parseInt(document.getElementById("is-val").value || "0", 10);
+    const campaign_id = document.getElementById("is-camp").value.trim() || null;
+    if (!lead_email) return ihToast("Enter lead email", false);
+    ihExecute("leads.update_interest_status", { lead_email, interest_value, campaign_id }, { button: btn });
+  }
+</script>
+{% endblock %}

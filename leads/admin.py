@@ -3,8 +3,12 @@ from django.shortcuts import redirect
 from django.urls import path
 from django.utils.html import format_html
 
+from .instantly_admin import register_instantly_admin_urls
 from .models import Business, OutreachQueue, WebsitePreview
+from .services.instantly_service import add_leads_to_campaign
 from .tasks import scrape_all_businesses, audit_website_batch
+
+register_instantly_admin_urls()
 
 class OutdatedScoreFilter(admin.SimpleListFilter):
     title = 'Outdated Score (13+) or No Website'
@@ -69,6 +73,8 @@ class BusinessAdmin(admin.ModelAdmin):
         "outdated_score",
         "outdated_priority",
         "is_outdated",
+        "do_not_contact",
+        "instantly_added_at",
         "rating",
         "reviews",
         "last_audited_at",
@@ -80,18 +86,64 @@ class BusinessAdmin(admin.ModelAdmin):
         "audit_status",
         "outdated_priority",
         "is_outdated",
+        "do_not_contact",
         "source",
         OutdatedScoreFilter,
         ContactInfoFilter,
     )
     search_fields = ("name", "phone", "email", "website", "address")
-    readonly_fields = ("created_at", "updated_at", "google_id", "last_audited_at")
+    readonly_fields = (
+        "created_at", "updated_at", "google_id", "last_audited_at",
+        "instantly_added_at", "do_not_contact_at",
+    )
     ordering = ("-updated_at",)
     actions = [
         "trigger_scrape", "trigger_audit", "audit_selected",
-        "generate_previews", "backfill_previews", "delete_no_website",
-        "delete_no_contact_info",
+        "generate_previews", "backfill_previews", "push_to_instantly",
+        "delete_no_website", "delete_no_contact_info", "mark_do_not_contact",
     ]
+
+    @admin.action(description="Push selected businesses to Instantly campaign")
+    def push_to_instantly(self, request, queryset):
+        if queryset.count() > 100:
+            self.message_user(
+                request,
+                "Please select at most 100 businesses per synchronous upload (or use the Outreach Queue).",
+                messages.WARNING,
+            )
+            return
+        results = add_leads_to_campaign(queryset, require_preview=True)
+        uploaded = sum(1 for r in results.values() if r.status == "uploaded")
+        dups = sum(1 for r in results.values() if r.status == "duplicate")
+        blocked = sum(1 for r in results.values() if r.status == "blocklisted")
+        failed = len(results) - uploaded - dups - blocked
+        level = messages.SUCCESS if uploaded or dups else messages.WARNING
+        self.message_user(
+            request,
+            f"Instantly upload complete — uploaded: {uploaded}, duplicate: {dups}, "
+            f"blocklisted: {blocked}, failed/retry: {failed}.",
+            level,
+        )
+
+    @admin.action(description="Mark selected businesses as Do Not Contact")
+    def mark_do_not_contact(self, request, queryset):
+        from django.utils import timezone
+        now = timezone.now()
+        updated = queryset.update(
+            do_not_contact=True,
+            do_not_contact_reason="manual_admin",
+            do_not_contact_at=now,
+            updated_at=now,
+        )
+        OutreachQueue.objects.filter(
+            business__in=queryset,
+            status=OutreachQueue.STATUS_QUEUED,
+        ).update(
+            status=OutreachQueue.STATUS_SKIPPED,
+            reason="Marked Do Not Contact in admin",
+            updated_at=now,
+        )
+        self.message_user(request, f"Marked {updated} businesses as Do Not Contact.", messages.SUCCESS)
 
     @admin.action(description="Generate website previews for selected")
     def generate_previews(self, request, queryset):
@@ -192,6 +244,36 @@ class OutreachQueueAdmin(admin.ModelAdmin):
     search_fields = ("business__name", "business__email", "reason")
     readonly_fields = ("created_at", "updated_at")
     autocomplete_fields = ("business",)
+    actions = ["requeue_failed", "reset_stuck_sending"]
+
+    @admin.action(description="Re-queue selected failed/skipped entries")
+    def requeue_failed(self, request, queryset):
+        from django.db import IntegrityError, transaction
+        from django.utils import timezone
+        now = timezone.now()
+        eligible = queryset.filter(
+            status__in=(OutreachQueue.STATUS_FAILED, OutreachQueue.STATUS_SKIPPED),
+            business__do_not_contact=False,
+        )
+        updated = 0
+        for entry in eligible:
+            try:
+                with transaction.atomic():
+                    entry.status = OutreachQueue.STATUS_QUEUED
+                    entry.scheduled_at = now
+                    entry.attempts = 0
+                    entry.last_error = ""
+                    entry.save(update_fields=["status", "scheduled_at", "attempts", "last_error", "updated_at"])
+                    updated += 1
+            except IntegrityError:
+                continue
+        self.message_user(request, f"Re-queued {updated} outreach entries.", messages.SUCCESS)
+
+    @admin.action(description="Reset stale 'sending' entries back to 'queued'")
+    def reset_stuck_sending(self, request, queryset):
+        from .tasks import _reset_stale_sending
+        count = _reset_stale_sending()
+        self.message_user(request, f"Reset {count} stale sending entries.", messages.SUCCESS)
 
     def get_urls(self):
         urls = super().get_urls()

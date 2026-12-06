@@ -6,11 +6,36 @@ design. An ``X-Robots-Tag: noindex`` header is added on top of the in-page
 meta tag so the page is never indexed by search engines (spec).
 """
 
-from django.db.models import F
-from django.http import HttpResponse, HttpResponseGone, HttpResponseNotFound
-from django.views.decorators.http import require_GET
+import hmac
+import json
+import logging
 
-from .models import WebsitePreview
+from django.conf import settings
+from django.db.models import F
+from django.http import (
+    HttpResponse,
+    HttpResponseForbidden,
+    HttpResponseGone,
+    HttpResponseNotFound,
+    JsonResponse,
+)
+from django.utils import timezone
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_GET, require_POST
+
+from .models import Business, OutreachQueue, WebsitePreview
+
+logger = logging.getLogger(__name__)
+
+OPT_OUT_WEBHOOK_EVENTS = {
+    "lead_unsubscribed",
+    "unsubscribed",
+    "email_bounced",
+    "bounced",
+    "reply_received",
+    "auto_reply_received",
+    "lead_not_interested",
+}
 
 _EXPIRED_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="robots" content="noindex,nofollow">
@@ -90,3 +115,80 @@ def preview_sample(request, category):
     html = render_to_string(f"previews/{template}.html", ctx)
     
     return HttpResponse(html)
+
+
+def _extract_webhook_token(request) -> str:
+    header_token = request.headers.get("X-Webhook-Secret", "").strip()
+    if header_token:
+        return header_token
+    auth_header = request.headers.get("Authorization", "").strip()
+    if auth_header.lower().startswith("bearer "):
+        return auth_header[7:].strip()
+    return request.GET.get("secret", "").strip()
+
+
+@csrf_exempt
+@require_POST
+def instantly_webhook(request):
+    """Receive Instantly v2 webhook events (unsubscribe, bounce, reply) and sync opt-outs."""
+    expected_secret = getattr(settings, "INSTANTLY_WEBHOOK_SECRET", "") or ""
+    if expected_secret:
+        provided = _extract_webhook_token(request)
+        if not provided or not hmac.compare_digest(provided, expected_secret):
+            return HttpResponseForbidden("Invalid webhook secret")
+    elif not settings.DEBUG:
+        logger.error("INSTANTLY_WEBHOOK_SECRET is not configured in production")
+        return HttpResponseForbidden("Webhook secret not configured")
+
+    try:
+        payload = json.loads(request.body.decode("utf-8") or "{}")
+    except (UnicodeDecodeError, ValueError):
+        return JsonResponse({"error": "Invalid JSON payload"}, status=400)
+
+    events = payload if isinstance(payload, list) else [payload]
+    if len(events) > 500:
+        return JsonResponse({"error": "Too many events in single webhook batch (max 500)"}, status=400)
+    now = timezone.now()
+    processed = 0
+    updated_businesses = 0
+
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        event_type = (event.get("event_type") or event.get("event") or "").strip().lower()
+        email = (event.get("lead_email") or event.get("email") or "").strip().lower()
+        if not event_type or not email:
+            continue
+
+        processed += 1
+        if event_type not in OPT_OUT_WEBHOOK_EVENTS:
+            continue
+
+        matched = Business.objects.filter(email__iexact=email)
+        count = matched.update(
+            do_not_contact=True,
+            do_not_contact_reason=event_type[:100],
+            do_not_contact_at=now,
+            updated_at=now,
+        )
+        updated_businesses += count
+
+        if count:
+            OutreachQueue.objects.filter(
+                business__in=matched,
+                status=OutreachQueue.STATUS_QUEUED,
+            ).update(
+                status=OutreachQueue.STATUS_SKIPPED,
+                reason=f"Instantly webhook: {event_type}"[:255],
+                updated_at=now,
+            )
+            logger.info(
+                "Marked %d business(es) for %s as do_not_contact (%s)",
+                count, email, event_type,
+            )
+
+    return JsonResponse({
+        "ok": True,
+        "processed": processed,
+        "updated_businesses": updated_businesses,
+    })

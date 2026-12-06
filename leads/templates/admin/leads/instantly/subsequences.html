@@ -1,0 +1,90 @@
+{% extends "admin/leads/instantly/_base.html" %}
+
+{% block instantly_content %}
+<div class="ih-card">
+  <div class="ih-card-header">
+    <h3 class="ih-card-title">🔀 Campaign Subsequences</h3>
+    <form method="get" style="display:flex;gap:8px;align-items:center;">
+      <select class="ih-select" name="parent_campaign" onchange="this.form.submit()">
+        {% for c in campaigns_items %}
+        <option value="{{ c.id }}" {% if c.id == parent_campaign %}selected{% endif %}>{{ c.name }}</option>
+        {% endfor %}
+      </select>
+    </form>
+  </div>
+  <div class="ih-table-wrap">
+    <table class="ih-table">
+      <thead><tr><th>Name</th><th>ID</th><th>Status</th><th>Actions</th></tr></thead>
+      <tbody>
+        {% for s in subsequences_items %}
+        <tr>
+          <td><strong>{{ s.name }}</strong></td>
+          <td class="ih-mono">{{ s.id }}</td>
+          <td>{{ s.status|default:"—" }}</td>
+          <td style="white-space:nowrap;display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="ih-btn ih-btn-ghost ih-btn-sm" onclick="ihExecute('subsequences.get', {subsequence_id:'{{ s.id|escapejs }}'}, {button:this})">Inspect</button>
+            <button type="button" class="ih-btn ih-btn-warn ih-btn-sm" onclick="ihExecute('subsequences.pause', {subsequence_id:'{{ s.id|escapejs }}'}, {button:this, reload:true})">Pause</button>
+            <button type="button" class="ih-btn ih-btn-success ih-btn-sm" onclick="ihExecute('subsequences.resume', {subsequence_id:'{{ s.id|escapejs }}'}, {button:this, reload:true})">Resume</button>
+            <button type="button" class="ih-btn ih-btn-ghost ih-btn-sm" onclick="ihExecute('subsequences.duplicate', {subsequence_id:'{{ s.id|escapejs }}'}, {button:this, reload:true})">Duplicate</button>
+            <button type="button" class="ih-btn ih-btn-danger ih-btn-sm" onclick="if(confirm('Delete subsequence?')) ihExecute('subsequences.delete', {subsequence_id:'{{ s.id|escapejs }}'}, {button:this, reload:true})">Delete</button>
+          </td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="4" style="color:var(--body-quiet-color);">No subsequences found for this campaign.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="ih-card">
+  <div class="ih-card-header"><h3 class="ih-card-title">➕ Create Subsequence</h3></div>
+  <form onsubmit="return submitSubsequence(event)">
+    <div class="ih-form-grid">
+      <div class="ih-field">
+        <label>Parent Campaign ID *</label>
+        <input class="ih-input" id="ss-parent" value="{{ parent_campaign }}" required>
+      </div>
+      <div class="ih-field">
+        <label>Subsequence Name *</label>
+        <input class="ih-input" id="ss-name" required placeholder="e.g. Interested Follow-up">
+      </div>
+    </div>
+    <div class="ih-grid-2">
+      <div class="ih-field">
+        <label>Conditions JSON</label>
+        <textarea class="ih-textarea" id="ss-conditions">{"crm_status": [1]}</textarea>
+      </div>
+      <div class="ih-field">
+        <label>Sequences JSON</label>
+        <textarea class="ih-textarea" id="ss-sequences">[{"steps": [{"type": "email", "delay": 1, "variants": [{"subject": "Following up", "body": "<p>Glad you are interested!</p>"}]}]}]</textarea>
+      </div>
+    </div>
+    <button type="submit" class="ih-btn ih-btn-primary" id="ss-btn">Create Subsequence</button>
+  </form>
+</div>
+{% endblock %}
+
+{% block instantly_scripts %}
+<script>
+  async function submitSubsequence(e) {
+    e.preventDefault();
+    const btn = document.getElementById("ss-btn");
+    let conditions, sequences;
+    try {
+      conditions = JSON.parse(document.getElementById("ss-conditions").value);
+      sequences = JSON.parse(document.getElementById("ss-sequences").value);
+    } catch (err) {
+      ihToast("Invalid JSON: " + err.message, false);
+      return false;
+    }
+    await ihExecute("subsequences.create", {
+      parent_campaign: document.getElementById("ss-parent").value.trim(),
+      name: document.getElementById("ss-name").value.trim(),
+      conditions,
+      sequences,
+    }, { button: btn, reload: true });
+    return false;
+  }
+</script>
+{% endblock %}

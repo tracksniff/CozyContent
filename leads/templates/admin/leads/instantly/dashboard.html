@@ -1,0 +1,103 @@
+{% extends "admin/leads/instantly/_base.html" %}
+
+{% block instantly_content %}
+<div class="ih-grid-kpi">
+  <div class="ih-kpi">
+    <div class="ih-kpi-label">Workspace</div>
+    <div class="ih-kpi-val" style="font-size:20px;">{{ workspace_data.name|default:"—" }}</div>
+    <div class="ih-kpi-sub">{% if workspace_data %}ID: <span class="ih-mono">{{ workspace_data.id|default:"—" }}</span>{% else %}Connect API key to load{% endif %}</div>
+  </div>
+  <div class="ih-kpi">
+    <div class="ih-kpi-label">Launched Campaigns</div>
+    <div class="ih-kpi-val">{{ launched_count|default:"0" }}</div>
+    <div class="ih-kpi-sub">Active in Instantly</div>
+  </div>
+  <div class="ih-kpi">
+    <div class="ih-kpi-label">Unread Unibox</div>
+    <div class="ih-kpi-val">{{ unread_count|default:"0" }}</div>
+    <div class="ih-kpi-sub"><a href="/admin/leads/instantly/emails/">Open Unibox &rarr;</a></div>
+  </div>
+  <div class="ih-kpi">
+    <div class="ih-kpi-label">Local Businesses</div>
+    <div class="ih-kpi-val">{{ local_stats.businesses_total }}</div>
+    <div class="ih-kpi-sub">{{ local_stats.businesses_outdated }} outdated &middot; {{ local_stats.businesses_uploaded }} uploaded</div>
+  </div>
+  <div class="ih-kpi">
+    <div class="ih-kpi-label">Outreach Queue</div>
+    <div class="ih-kpi-val">{{ local_stats.queue_queued }}</div>
+    <div class="ih-kpi-sub">{{ local_stats.queue_sent }} sent &middot; {{ local_stats.previews_total }} previews</div>
+  </div>
+</div>
+
+{% if overview_data %}
+<div class="ih-card">
+  <div class="ih-card-header">
+    <h3 class="ih-card-title">📊 Campaign Analytics Overview</h3>
+    <a href="/admin/leads/instantly/analytics/" class="ih-btn ih-btn-ghost ih-btn-sm">Full Analytics &rarr;</a>
+  </div>
+  <div class="ih-grid-kpi" style="margin-bottom:0;">
+    <div class="ih-kpi"><div class="ih-kpi-label">Emails Sent</div><div class="ih-kpi-val">{{ overview_data.emails_sent_count|default:0 }}</div></div>
+    <div class="ih-kpi"><div class="ih-kpi-label">Contacted</div><div class="ih-kpi-val">{{ overview_data.contacted_count|default:0 }}</div></div>
+    <div class="ih-kpi"><div class="ih-kpi-label">Opens</div><div class="ih-kpi-val">{{ overview_data.open_count|default:0 }}</div></div>
+    <div class="ih-kpi"><div class="ih-kpi-label">Replies</div><div class="ih-kpi-val">{{ overview_data.reply_count|default:0 }}</div></div>
+    <div class="ih-kpi"><div class="ih-kpi-label">Opportunities</div><div class="ih-kpi-val">{{ overview_data.total_opportunities|default:0 }}</div></div>
+  </div>
+</div>
+{% endif %}
+
+<div class="ih-grid-2">
+  <div class="ih-card">
+    <div class="ih-card-header">
+      <h3 class="ih-card-title">📣 Recent Campaigns</h3>
+      <a href="/admin/leads/instantly/campaigns/" class="ih-btn ih-btn-primary ih-btn-sm">Manage Campaigns</a>
+    </div>
+    {% if recent_campaigns %}
+    <div class="ih-table-wrap">
+      <table class="ih-table">
+        <thead>
+          <tr><th>Name</th><th>Status</th><th>Actions</th></tr>
+        </thead>
+        <tbody>
+          {% for c in recent_campaigns %}
+          <tr>
+            <td>
+              <a href="/admin/leads/instantly/campaigns/{{ c.id }}/"><strong>{{ c.name }}</strong></a>
+              <div class="ih-mono" style="color:var(--body-quiet-color);">{{ c.id }}</div>
+            </td>
+            <td>
+              {% if c.status == 1 %}<span class="ih-badge ih-badge-green">Active</span>
+              {% elif c.status == 2 %}<span class="ih-badge ih-badge-amber">Paused</span>
+              {% elif c.status == 3 %}<span class="ih-badge ih-badge-indigo">Completed</span>
+              {% else %}<span class="ih-badge">Draft ({{ c.status }})</span>{% endif %}
+            </td>
+            <td style="white-space:nowrap;">
+              <button type="button" class="ih-btn ih-btn-success ih-btn-sm" onclick="ihExecute('campaigns.activate', {campaign_id:'{{ c.id|escapejs }}'}, {button:this, reload:true})">Activate</button>
+              <button type="button" class="ih-btn ih-btn-warn ih-btn-sm" onclick="ihExecute('campaigns.pause', {campaign_id:'{{ c.id|escapejs }}'}, {button:this, reload:true})">Pause</button>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p style="color:var(--body-quiet-color);font-size:13px;">No campaigns returned yet. Create one in the Campaigns tab.</p>
+    {% endif %}
+  </div>
+
+  <div class="ih-card">
+    <div class="ih-card-header">
+      <h3 class="ih-card-title">⚡ Quick Actions</h3>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;">
+      <a href="/admin/leads/instantly/campaigns/" class="ih-btn ih-btn-primary">+ Create Campaign</a>
+      <a href="/admin/leads/instantly/leads/" class="ih-btn ih-btn-success">+ Add / Sync Leads</a>
+      <a href="/admin/leads/instantly/accounts/" class="ih-btn ih-btn-ghost">✉️ Email Accounts</a>
+      <a href="/admin/leads/instantly/emails/" class="ih-btn ih-btn-ghost">📥 Open Unibox</a>
+      <a href="/admin/leads/instantly/webhooks/" class="ih-btn ih-btn-ghost">🔗 Webhooks &amp; Verify</a>
+      <a href="/admin/leads/instantly/organization/" class="ih-btn ih-btn-ghost">🏷️ Labels &amp; Blocklist</a>
+      <a href="/admin/leads/instantly/growth/" class="ih-btn ih-btn-ghost">🚀 SuperSearch &amp; DFY</a>
+      <a href="/admin/leads/instantly/explorer/" class="ih-btn ih-btn-ghost">🧪 API Explorer ({{ total_operations }})</a>
+    </div>
+  </div>
+</div>
+{% endblock %}

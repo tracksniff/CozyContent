@@ -1,0 +1,87 @@
+{% extends "admin/leads/instantly/_base.html" %}
+
+{% block instantly_content %}
+<div class="ih-card">
+  <div class="ih-card-header">
+    <h3 class="ih-card-title">📊 Analytics Filter</h3>
+  </div>
+  <form method="get" style="display:flex;gap:10px;flex-wrap:wrap;align-items:end;">
+    <div class="ih-field" style="min-width:220px;margin-bottom:0;">
+      <label>Campaign</label>
+      <select class="ih-select" name="campaign_id">
+        <option value="">All Campaigns</option>
+        {% for c in campaigns_items %}
+        <option value="{{ c.id }}" {% if c.id == campaign_id %}selected{% endif %}>{{ c.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="ih-field" style="margin-bottom:0;"><label>Start Date</label><input class="ih-input" type="date" name="start_date" value="{{ start_date }}"></div>
+    <div class="ih-field" style="margin-bottom:0;"><label>End Date</label><input class="ih-input" type="date" name="end_date" value="{{ end_date }}"></div>
+    <button type="submit" class="ih-btn ih-btn-primary">Apply</button>
+    <button type="button" class="ih-btn ih-btn-ghost" onclick="ihExecute('analytics.campaigns_steps', {campaign_id: '{{ campaign_id|escapejs }}' || null}, {button:this})">Fetch Step Analytics</button>
+    <button type="button" class="ih-btn ih-btn-ghost" onclick="ihExecute('analytics.accounts_daily', {}, {button:this})">Fetch Account Daily</button>
+  </form>
+</div>
+
+{% if overview_data %}
+<div class="ih-grid-kpi">
+  <div class="ih-kpi"><div class="ih-kpi-label">Emails Sent</div><div class="ih-kpi-val">{{ overview_data.emails_sent_count|default:0 }}</div></div>
+  <div class="ih-kpi"><div class="ih-kpi-label">Contacted</div><div class="ih-kpi-val">{{ overview_data.contacted_count|default:0 }}</div></div>
+  <div class="ih-kpi"><div class="ih-kpi-label">Opens (Unique)</div><div class="ih-kpi-val">{{ overview_data.open_count|default:0 }}</div></div>
+  <div class="ih-kpi"><div class="ih-kpi-label">Replies</div><div class="ih-kpi-val">{{ overview_data.reply_count|default:0 }}</div></div>
+  <div class="ih-kpi"><div class="ih-kpi-label">Bounced</div><div class="ih-kpi-val">{{ overview_data.bounced_count|default:0 }}</div></div>
+  <div class="ih-kpi"><div class="ih-kpi-label">Opportunities</div><div class="ih-kpi-val">{{ overview_data.total_opportunities|default:0 }}</div></div>
+</div>
+{% endif %}
+
+<div class="ih-grid-2">
+  <div class="ih-card">
+    <div class="ih-card-header"><h3 class="ih-card-title">📣 Per-Campaign Metrics</h3></div>
+    <div class="ih-table-wrap">
+      <table class="ih-table">
+        <thead><tr><th>Campaign</th><th>Leads</th><th>Sent</th><th>Replies</th><th>Bounced</th></tr></thead>
+        <tbody>
+          {% for row in campaign_analytics_items %}
+          <tr>
+            <td><strong>{{ row.campaign_name|default:row.campaign_id }}</strong></td>
+            <td>{{ row.leads_count|default:0 }}</td>
+            <td>{{ row.emails_sent_count|default:0 }}</td>
+            <td>{{ row.reply_count|default:0 }}</td>
+            <td>{{ row.bounced_count|default:0 }}</td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="5" style="color:var(--body-quiet-color);">No campaign metrics returned.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="ih-card">
+    <div class="ih-card-header">
+      <h3 class="ih-card-title">📬 Inbox Placement Tests</h3>
+      <button type="button" class="ih-btn ih-btn-ghost ih-btn-sm" onclick="ihExecute('inbox_placement.esp_options', {}, {button:this})">ESP Options</button>
+    </div>
+    <div class="ih-table-wrap">
+      <table class="ih-table">
+        <thead><tr><th>Test Name</th><th>Status</th><th>Actions</th></tr></thead>
+        <tbody>
+          {% for t in placement_tests %}
+          <tr>
+            <td><strong>{{ t.name }}</strong><div class="ih-mono" style="color:var(--body-quiet-color);">{{ t.id }}</div></td>
+            <td>{{ t.status|default:"—" }}</td>
+            <td style="white-space:nowrap;display:flex;gap:6px;">
+              <button type="button" class="ih-btn ih-btn-ghost ih-btn-sm" onclick="ihExecute('inbox_placement.stats_by_test', {test_ids:['{{ t.id|escapejs }}']}, {button:this})">Stats</button>
+              <button type="button" class="ih-btn ih-btn-ghost ih-btn-sm" onclick="ihExecute('inbox_placement.deliverability_insights', {test_id:'{{ t.id|escapejs }}'}, {button:this})">Insights</button>
+              <button type="button" class="ih-btn ih-btn-danger ih-btn-sm" onclick="if(confirm('Delete placement test?')) ihExecute('inbox_placement.delete_test', {test_id:'{{ t.id|escapejs }}'}, {button:this, reload:true})">Delete</button>
+            </td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="3" style="color:var(--body-quiet-color);">No inbox placement tests yet.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endblock %}

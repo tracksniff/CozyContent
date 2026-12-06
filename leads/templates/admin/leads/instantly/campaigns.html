@@ -1,0 +1,226 @@
+{% extends "admin/leads/instantly/_base.html" %}
+
+{% block instantly_content %}
+<div class="ih-card">
+  <div class="ih-card-header">
+    <h3 class="ih-card-title">➕ Create New Campaign</h3>
+    <button type="button" class="ih-btn ih-btn-ghost ih-btn-sm" onclick="document.getElementById('create-campaign-form').classList.toggle('hidden-panel')" id="toggle-create-btn">Toggle Form</button>
+  </div>
+  <form id="create-campaign-form" onsubmit="return submitCreateCampaign(event)">
+    <div class="ih-form-grid">
+      <div class="ih-field">
+        <label>Campaign Name *</label>
+        <input class="ih-input" id="cc-name" required placeholder="e.g. UK Plumbers Website Preview Outreach">
+      </div>
+      <div class="ih-field">
+        <label>Daily Limit</label>
+        <input class="ih-input" id="cc-daily-limit" type="number" value="50">
+      </div>
+      <div class="ih-field">
+        <label>Email Gap (minutes)</label>
+        <input class="ih-input" id="cc-email-gap" type="number" value="9">
+      </div>
+      <div class="ih-field">
+        <label>Timezone</label>
+        <input class="ih-input" id="cc-timezone" value="Europe/London">
+      </div>
+      <div class="ih-field">
+        <label>Send From (HH:MM)</label>
+        <input class="ih-input" id="cc-time-from" value="09:00">
+      </div>
+      <div class="ih-field">
+        <label>Send To (HH:MM)</label>
+        <input class="ih-input" id="cc-time-to" value="17:00">
+      </div>
+    </div>
+
+    <div class="ih-form-grid" style="margin-top:6px;">
+      <div class="ih-field">
+        <label>Sending Email Accounts (comma-separated or pick below)</label>
+        <input class="ih-input" id="cc-email-list" placeholder="sender1@domain.com, sender2@domain.com">
+        {% if accounts_items %}
+        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">
+          {% for acc in accounts_items %}
+          <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:500;">
+            <input type="checkbox" class="cc-account-cb" value="{{ acc.email }}" onchange="syncAccountInput()"> {{ acc.email }}
+          </label>
+          {% endfor %}
+        </div>
+        {% endif %}
+      </div>
+      <div class="ih-field">
+        <label>Options</label>
+        <div style="display:flex;gap:14px;flex-wrap:wrap;padding-top:6px;">
+          <label style="display:inline-flex;align-items:center;gap:5px;"><input type="checkbox" id="cc-stop-reply" checked> Stop on Reply</label>
+          <label style="display:inline-flex;align-items:center;gap:5px;"><input type="checkbox" id="cc-open-track"> Open Tracking</label>
+          <label style="display:inline-flex;align-items:center;gap:5px;"><input type="checkbox" id="cc-link-track"> Link Tracking</label>
+          <label style="display:inline-flex;align-items:center;gap:5px;"><input type="checkbox" id="cc-text-only"> Text Only</label>
+        </div>
+      </div>
+    </div>
+
+    <div class="ih-form-grid">
+      <div class="ih-field">
+        <label>Step 1 Subject (supports {% verbatim %}{{company_name}}, {{category}}, {{location}}{% endverbatim %})</label>
+        <input class="ih-input" id="cc-subject" placeholder="Quick preview site I built for {% verbatim %}{{company_name}}{% endverbatim %}">
+      </div>
+      <div class="ih-field">
+        <label>Follow-up Delay (days, optional Step 2)</label>
+        <input class="ih-input" id="cc-delay2" type="number" placeholder="3">
+      </div>
+    </div>
+
+    <div class="ih-field">
+      <label>Step 1 HTML Body (optional — leave blank to create without sequence)</label>
+      <textarea class="ih-textarea" id="cc-body" placeholder="<p>Hi {% verbatim %}{{company_name}}{% endverbatim %} team,</p><p>I built a preview website for you: {% verbatim %}{{preview_url}}{% endverbatim %}</p>"></textarea>
+    </div>
+
+    <button type="submit" class="ih-btn ih-btn-primary" id="cc-submit-btn">Create Campaign</button>
+  </form>
+</div>
+
+<div class="ih-grid-2">
+  <div class="ih-card">
+    <div class="ih-card-header">
+      <h3 class="ih-card-title">🔍 Filter Campaigns</h3>
+    </div>
+    <form method="get" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end;">
+      <div class="ih-field" style="flex:1;min-width:160px;margin-bottom:0;">
+        <label>Search</label>
+        <input class="ih-input" name="search" value="{{ search }}" placeholder="Campaign name...">
+      </div>
+      <div class="ih-field" style="min-width:140px;margin-bottom:0;">
+        <label>Status</label>
+        <select class="ih-select" name="status">
+          <option value="">All</option>
+          <option value="0" {% if status_filter == "0" %}selected{% endif %}>Draft (0)</option>
+          <option value="1" {% if status_filter == "1" %}selected{% endif %}>Active (1)</option>
+          <option value="2" {% if status_filter == "2" %}selected{% endif %}>Paused (2)</option>
+          <option value="3" {% if status_filter == "3" %}selected{% endif %}>Completed (3)</option>
+        </select>
+      </div>
+      <button type="submit" class="ih-btn ih-btn-primary">Filter</button>
+      <a href="/admin/leads/instantly/campaigns/" class="ih-btn ih-btn-ghost">Reset</a>
+    </form>
+  </div>
+
+  <div class="ih-card">
+    <div class="ih-card-header">
+      <h3 class="ih-card-title">📧 Search Campaigns by Contact Email</h3>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;">
+      <input class="ih-input" id="search-contact-email" placeholder="lead@business.co.uk">
+      <button type="button" class="ih-btn ih-btn-primary" onclick="searchByContact(this)">Search</button>
+    </div>
+  </div>
+</div>
+
+<div class="ih-card">
+  <div class="ih-card-header">
+    <h3 class="ih-card-title">📣 Campaigns ({{ campaigns_items|length }})</h3>
+    {% if next_starting_after %}
+      <a href="?starting_after={{ next_starting_after }}&search={{ search }}&status={{ status_filter }}" class="ih-btn ih-btn-ghost ih-btn-sm">Next Page &rarr;</a>
+    {% endif %}
+  </div>
+  <div class="ih-table-wrap">
+    <table class="ih-table">
+      <thead>
+        <tr>
+          <th>Campaign</th>
+          <th>Status</th>
+          <th>Daily Limit</th>
+          <th>Created</th>
+          <th>Operations</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for c in campaigns_items %}
+        <tr>
+          <td>
+            <a href="/admin/leads/instantly/campaigns/{{ c.id }}/"><strong>{{ c.name }}</strong></a>
+            <div class="ih-mono" style="color:var(--body-quiet-color);">{{ c.id }}</div>
+          </td>
+          <td>
+            {% if c.status == 1 %}<span class="ih-badge ih-badge-green">Active</span>
+            {% elif c.status == 2 %}<span class="ih-badge ih-badge-amber">Paused</span>
+            {% elif c.status == 3 %}<span class="ih-badge ih-badge-indigo">Completed</span>
+            {% else %}<span class="ih-badge">Draft ({{ c.status }})</span>{% endif %}
+          </td>
+          <td>{{ c.daily_limit|default:"—" }}</td>
+          <td class="ih-mono">{{ c.timestamp_created|default:"—"|truncatechars:19 }}</td>
+          <td style="white-space:nowrap;display:flex;gap:6px;flex-wrap:wrap;">
+            <a href="/admin/leads/instantly/campaigns/{{ c.id }}/" class="ih-btn ih-btn-primary ih-btn-sm">Edit / View</a>
+            <button type="button" class="ih-btn ih-btn-success ih-btn-sm" onclick="ihExecute('campaigns.activate', {campaign_id:'{{ c.id|escapejs }}'}, {button:this, reload:true})">Activate</button>
+            <button type="button" class="ih-btn ih-btn-warn ih-btn-sm" onclick="ihExecute('campaigns.pause', {campaign_id:'{{ c.id|escapejs }}'}, {button:this, reload:true})">Pause</button>
+            <button type="button" class="ih-btn ih-btn-ghost ih-btn-sm" onclick="ihExecute('campaigns.duplicate', {campaign_id:'{{ c.id|escapejs }}'}, {button:this, reload:true})">Duplicate</button>
+            <button type="button" class="ih-btn ih-btn-ghost ih-btn-sm" onclick="ihExecute('campaigns.sending_status', {campaign_id:'{{ c.id|escapejs }}', with_ai_summary:true}, {button:this})">Status</button>
+            <button type="button" class="ih-btn ih-btn-ghost ih-btn-sm" onclick="ihExecute('campaigns.export', {campaign_id:'{{ c.id|escapejs }}'}, {button:this})">Export</button>
+            <button type="button" class="ih-btn ih-btn-danger ih-btn-sm" onclick="if(confirm('Delete campaign {{ c.name|escapejs }}?')) ihExecute('campaigns.delete', {campaign_id:'{{ c.id|escapejs }}'}, {button:this, reload:true})">Delete</button>
+          </td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="5" style="color:var(--body-quiet-color);">No campaigns found.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
+
+{% block instantly_scripts %}
+<script>
+  function syncAccountInput() {
+    const selected = Array.from(document.querySelectorAll(".cc-account-cb:checked")).map(el => el.value);
+    document.getElementById("cc-email-list").value = selected.join(", ");
+  }
+
+  async function submitCreateCampaign(e) {
+    e.preventDefault();
+    const btn = document.getElementById("cc-submit-btn");
+    const name = document.getElementById("cc-name").value.trim();
+    const emailRaw = document.getElementById("cc-email-list").value.trim();
+    const emailList = emailRaw ? emailRaw.split(",").map(s => s.trim()).filter(Boolean) : [];
+    const subject = document.getElementById("cc-subject").value.trim();
+    const body = document.getElementById("cc-body").value.trim();
+
+    const params = {
+      name,
+      daily_limit: parseInt(document.getElementById("cc-daily-limit").value || "50", 10),
+      email_gap: parseInt(document.getElementById("cc-email-gap").value || "9", 10),
+      stop_on_reply: document.getElementById("cc-stop-reply").checked,
+      open_tracking: document.getElementById("cc-open-track").checked,
+      link_tracking: document.getElementById("cc-link-track").checked,
+      text_only: document.getElementById("cc-text-only").checked,
+      campaign_schedule: {
+        schedules: [{
+          name: "Default Schedule",
+          timing: {
+            from: document.getElementById("cc-time-from").value || "09:00",
+            to: document.getElementById("cc-time-to").value || "17:00",
+          },
+          days: { "0": false, "1": true, "2": true, "3": true, "4": true, "5": true, "6": false },
+          timezone: document.getElementById("cc-timezone").value || "Europe/London",
+        }]
+      }
+    };
+    if (emailList.length) params.email_list = emailList;
+    if (subject || body) {
+      params.sequences = [{
+        steps: [{
+          type: "email",
+          delay: 0,
+          variants: [{ subject: subject || "Hello {% verbatim %}{{company_name}}{% endverbatim %}", body: body || "<p>Hello!</p>" }]
+        }]
+      }];
+    }
+    const res = await ihExecute("campaigns.create", params, { button: btn, reload: true });
+    return false;
+  }
+
+  function searchByContact(btn) {
+    const email = document.getElementById("search-contact-email").value.trim();
+    if (!email) return ihToast("Enter a contact email to search", false);
+    ihExecute("campaigns.search_by_contact", { search: email }, { button: btn });
+  }
+</script>
+{% endblock %}

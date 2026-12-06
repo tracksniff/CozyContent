@@ -222,14 +222,22 @@ AUDIT_BATCH_SIZE = int(os.getenv('AUDIT_BATCH_SIZE', '50'))
 AUDIT_OUTDATED_THRESHOLD = int(os.getenv('AUDIT_OUTDATED_THRESHOLD', '50'))  # mobile perf < this -> outdated
 AUDIT_REFRESH_DAYS = int(os.getenv('AUDIT_REFRESH_DAYS', '30'))
 
-# --- Outreach email sending (Brevo) ---
+# --- Outreach email sending (Instantly) ---
 # MASTER SWITCH. While False, no outreach emails are ever sent, regardless of
 # schedule or manual trigger. Set OUTREACH_ENABLED=True in .env when ready.
 OUTREACH_ENABLED = os.getenv('OUTREACH_ENABLED', 'False') == 'True'
-# Hard cap on emails sent per UTC day.
+# Hard cap on leads uploaded per UTC day (set to real inbox capacity).
 OUTREACH_DAILY_LIMIT = int(os.getenv('OUTREACH_DAILY_LIMIT', '50'))
 # Max sent per single task run (clamped by the daily limit anyway).
 OUTREACH_BATCH_SIZE = int(os.getenv('OUTREACH_BATCH_SIZE', '50'))
+# Max retry attempts for transient Instantly/preview failures before marking failed.
+OUTREACH_MAX_ATTEMPTS = int(os.getenv('OUTREACH_MAX_ATTEMPTS', '5'))
+# Minutes after which a row stuck in 'sending' is reset back to 'queued'.
+OUTREACH_STALE_SENDING_MINUTES = int(os.getenv('OUTREACH_STALE_SENDING_MINUTES', '15'))
+# Ensure uploaded previews remain alive at least this many days past upload.
+OUTREACH_PREVIEW_EXTEND_DAYS = int(os.getenv('OUTREACH_PREVIEW_EXTEND_DAYS', '30'))
+# Shared secret header/query token to authenticate Instantly webhook requests.
+INSTANTLY_WEBHOOK_SECRET = os.getenv('INSTANTLY_WEBHOOK_SECRET', '')
 
 # --- Website previews (Stage 2) ---
 PREVIEW_BACKFILL_BATCH = int(os.getenv('PREVIEW_BACKFILL_BATCH', '100'))

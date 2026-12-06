@@ -73,6 +73,12 @@ class Business(models.Model):
     outdated_priority = models.CharField(max_length=20, null=True, blank=True) # high, medium, none
     audit_notes = models.TextField(blank=True, default="")
 
+    # --- Outreach / compliance tracking ---
+    instantly_added_at = models.DateTimeField(null=True, blank=True)
+    do_not_contact = models.BooleanField(default=False)
+    do_not_contact_reason = models.CharField(max_length=100, blank=True, default="")
+    do_not_contact_at = models.DateTimeField(null=True, blank=True)
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -89,6 +95,8 @@ class Business(models.Model):
             models.Index(fields=["has_website"]),
             models.Index(fields=["last_audited_at"]),
             models.Index(fields=["is_outdated"]),
+            models.Index(fields=["do_not_contact"]),
+            models.Index(fields=["email"]),
         ]
 
     def __str__(self):
