@@ -1,0 +1,116 @@
+{% extends "admin/leads/instantly/_base.html" %}
+
+{% block instantly_content %}
+<div class="ih-card">
+  <div class="ih-card-header">
+    <h3 class="ih-card-title">✉️ Sending Email Accounts ({{ accounts_items|length }})</h3>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button type="button" class="ih-btn ih-btn-success ih-btn-sm" onclick="bulkWarmup(true, this)">Enable Warmup Selected</button>
+      <button type="button" class="ih-btn ih-btn-warn ih-btn-sm" onclick="bulkWarmup(false, this)">Disable Warmup Selected</button>
+      <button type="button" class="ih-btn ih-btn-ghost ih-btn-sm" onclick="bulkVitals(this)">Test Vitals Selected</button>
+    </div>
+  </div>
+  <div class="ih-table-wrap">
+    <table class="ih-table">
+      <thead>
+        <tr>
+          <th><input type="checkbox" onclick="document.querySelectorAll('.acc-cb').forEach(cb => cb.checked = this.checked)"></th>
+          <th>Email</th>
+          <th>Name</th>
+          <th>Status</th>
+          <th>Warmup</th>
+          <th>Daily Limit</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for a in accounts_items %}
+        <tr>
+          <td><input type="checkbox" class="acc-cb" value="{{ a.email }}"></td>
+          <td class="ih-mono"><strong>{{ a.email }}</strong></td>
+          <td>{{ a.first_name|default:"" }} {{ a.last_name|default:"" }}</td>
+          <td>{{ a.status|default:"—" }}</td>
+          <td>{{ a.warmup_status|default:a.stat_warmup_score|default:"—" }}</td>
+          <td>{{ a.daily_limit|default:"—" }}</td>
+          <td style="white-space:nowrap;display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="ih-btn ih-btn-ghost ih-btn-sm" onclick="ihExecute('accounts.get', {email:'{{ a.email|escapejs }}'}, {button:this})">Inspect</button>
+            <button type="button" class="ih-btn ih-btn-primary ih-btn-sm" onclick="updateAccountLimit('{{ a.email|escapejs }}', '{{ a.daily_limit|default:30 }}', this)">Update Limit</button>
+            <button type="button" class="ih-btn ih-btn-warn ih-btn-sm" onclick="ihExecute('accounts.pause', {email:'{{ a.email|escapejs }}'}, {button:this, reload:true})">Pause</button>
+            <button type="button" class="ih-btn ih-btn-success ih-btn-sm" onclick="ihExecute('accounts.resume', {email:'{{ a.email|escapejs }}'}, {button:this, reload:true})">Resume</button>
+            <button type="button" class="ih-btn ih-btn-ghost ih-btn-sm" onclick="ihExecute('accounts.mark_fixed', {email:'{{ a.email|escapejs }}'}, {button:this, reload:true})">Mark Fixed</button>
+            <button type="button" class="ih-btn ih-btn-ghost ih-btn-sm" onclick="ihExecute('accounts.campaign_mappings', {email:'{{ a.email|escapejs }}'}, {button:this})">Campaigns</button>
+            <button type="button" class="ih-btn ih-btn-danger ih-btn-sm" onclick="if(confirm('Delete account {{ a.email|escapejs }}?')) ihExecute('accounts.delete', {email:'{{ a.email|escapejs }}'}, {button:this, reload:true})">Delete</button>
+          </td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="7" style="color:var(--body-quiet-color);">No sending accounts found.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="ih-card">
+  <div class="ih-card-header"><h3 class="ih-card-title">➕ Connect Custom SMTP/IMAP Account</h3></div>
+  <form onsubmit="return submitCreateAccount(event)">
+    <div class="ih-form-grid">
+      <div class="ih-field"><label>Email *</label><input class="ih-input" id="ca-email" type="email" required></div>
+      <div class="ih-field"><label>First Name *</label><input class="ih-input" id="ca-first" required></div>
+      <div class="ih-field"><label>Last Name *</label><input class="ih-input" id="ca-last" required></div>
+      <div class="ih-field"><label>Provider Code (1=SMTP, 2=Google, 3=Microsoft)</label><input class="ih-input" id="ca-provider" type="number" value="1"></div>
+      <div class="ih-field"><label>IMAP Host *</label><input class="ih-input" id="ca-imap-host" required></div>
+      <div class="ih-field"><label>IMAP Port *</label><input class="ih-input" id="ca-imap-port" type="number" value="993" required></div>
+      <div class="ih-field"><label>IMAP Username *</label><input class="ih-input" id="ca-imap-user" required></div>
+      <div class="ih-field"><label>IMAP Password *</label><input class="ih-input" id="ca-imap-pass" type="password" required></div>
+      <div class="ih-field"><label>SMTP Host *</label><input class="ih-input" id="ca-smtp-host" required></div>
+      <div class="ih-field"><label>SMTP Port *</label><input class="ih-input" id="ca-smtp-port" type="number" value="465" required></div>
+      <div class="ih-field"><label>SMTP Username *</label><input class="ih-input" id="ca-smtp-user" required></div>
+      <div class="ih-field"><label>SMTP Password *</label><input class="ih-input" id="ca-smtp-pass" type="password" required></div>
+    </div>
+    <button type="submit" class="ih-btn ih-btn-primary" id="ca-btn">Connect Account</button>
+  </form>
+</div>
+{% endblock %}
+
+{% block instantly_scripts %}
+<script>
+  function selectedAccountEmails() {
+    return Array.from(document.querySelectorAll(".acc-cb:checked")).map(cb => cb.value);
+  }
+  function bulkWarmup(enable, btn) {
+    const emails = selectedAccountEmails();
+    if (!emails.length) return ihToast("Select at least one account", false);
+    ihExecute(enable ? "accounts.enable_warmup" : "accounts.disable_warmup", { emails }, { button: btn });
+  }
+  function bulkVitals(btn) {
+    const accounts = selectedAccountEmails();
+    if (!accounts.length) return ihToast("Select at least one account", false);
+    ihExecute("accounts.test_vitals", { accounts }, { button: btn });
+  }
+  function updateAccountLimit(email, currentLimit, btn) {
+    const val = prompt("New daily sending limit for " + email + ":", currentLimit);
+    if (val !== null && val.trim() !== "") {
+      ihExecute("accounts.update", { email, daily_limit: parseInt(val, 10) }, { button: btn, reload: true });
+    }
+  }
+  async function submitCreateAccount(e) {
+    e.preventDefault();
+    const btn = document.getElementById("ca-btn");
+    await ihExecute("accounts.create", {
+      email: document.getElementById("ca-email").value.trim(),
+      first_name: document.getElementById("ca-first").value.trim(),
+      last_name: document.getElementById("ca-last").value.trim(),
+      provider_code: parseInt(document.getElementById("ca-provider").value || "1", 10),
+      imap_host: document.getElementById("ca-imap-host").value.trim(),
+      imap_port: parseInt(document.getElementById("ca-imap-port").value, 10),
+      imap_username: document.getElementById("ca-imap-user").value.trim(),
+      imap_password: document.getElementById("ca-imap-pass").value,
+      smtp_host: document.getElementById("ca-smtp-host").value.trim(),
+      smtp_port: parseInt(document.getElementById("ca-smtp-port").value, 10),
+      smtp_username: document.getElementById("ca-smtp-user").value.trim(),
+      smtp_password: document.getElementById("ca-smtp-pass").value,
+    }, { button: btn, reload: true });
+    return false;
+  }
+</script>
+{% endblock %}

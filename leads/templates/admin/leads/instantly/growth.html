@@ -1,0 +1,79 @@
+{% extends "admin/leads/instantly/_base.html" %}
+
+{% block instantly_content %}
+<div class="ih-grid-2">
+  <div class="ih-card">
+    <div class="ih-card-header"><h3 class="ih-card-title">🔎 SuperSearch Lead Finder &amp; Enrichment</h3></div>
+    <div class="ih-field">
+      <label>Search Filters JSON</label>
+      <textarea class="ih-textarea" id="ss-filters">{
+  "locations": [{"country": "United Kingdom"}],
+  "keyword_filter": {"include": "plumbing"}
+}</textarea>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+      <button type="button" class="ih-btn ih-btn-ghost" onclick="runSuperSearch('supersearch.count_leads', this)">Count Leads</button>
+      <button type="button" class="ih-btn ih-btn-ghost" onclick="runSuperSearch('supersearch.preview_leads', this)">Preview Leads</button>
+      <button type="button" class="ih-btn ih-btn-primary" onclick="runSuperSearch('supersearch.enrich_leads', this, true)">Enrich Into New List</button>
+    </div>
+
+    <div style="padding-top:12px;border-top:1px solid var(--hairline-color);">
+      <label style="font-size:12px;font-weight:600;display:block;margin-bottom:6px;">Run / Inspect Resource Enrichment</label>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <input class="ih-input" id="ss-res-id" placeholder="Campaign or Lead List UUID" style="flex:1;">
+        <button type="button" class="ih-btn ih-btn-ghost ih-btn-sm" onclick="ihExecute('supersearch.get', {resource_id:document.getElementById('ss-res-id').value.trim()}, {button:this})">Get</button>
+        <button type="button" class="ih-btn ih-btn-primary ih-btn-sm" onclick="ihExecute('supersearch.run', {resource_id:document.getElementById('ss-res-id').value.trim()}, {button:this})">Run</button>
+        <button type="button" class="ih-btn ih-btn-ghost ih-btn-sm" onclick="ihExecute('supersearch.history', {resource_id:document.getElementById('ss-res-id').value.trim()}, {button:this})">History</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="ih-card">
+    <div class="ih-card-header"><h3 class="ih-card-title">🌐 DFY Domains &amp; Pre-Warmed Inventory</h3></div>
+    <div class="ih-field">
+      <label>Check Domains (comma-separated)</label>
+      <div style="display:flex;gap:8px;">
+        <input class="ih-input" id="dfy-domains" placeholder="trycosycontent.com, getcosycontent.co.uk">
+        <button type="button" class="ih-btn ih-btn-primary" onclick="ihExecute('dfy_orders.check_domains', {domains:document.getElementById('dfy-domains').value.split(',').map(s=>s.trim()).filter(Boolean)}, {button:this})">Check</button>
+      </div>
+    </div>
+    <div class="ih-field">
+      <label>Generate Similar Domains</label>
+      <div style="display:flex;gap:8px;">
+        <input class="ih-input" id="dfy-sim" placeholder="cosycontent.com">
+        <button type="button" class="ih-btn ih-btn-ghost" onclick="ihExecute('dfy_orders.similar_domains', {domain:document.getElementById('dfy-sim').value.trim()}, {button:this})">Suggest</button>
+      </div>
+    </div>
+    <button type="button" class="ih-btn ih-btn-success" onclick="ihExecute('dfy_orders.pre_warmed_domains', {extensions:['com','co.uk']}, {button:this})">List Pre-Warmed Domains</button>
+  </div>
+</div>
+
+<div class="ih-card">
+  <div class="ih-card-header"><h3 class="ih-card-title">📦 DFY Orders ({{ dfy_orders_items|length }}) &amp; Ordered Accounts ({{ dfy_accounts_items|length }})</h3></div>
+  <div class="ih-table-wrap">
+    <table class="ih-table">
+      <thead><tr><th>Order ID</th><th>Status</th><th>Created</th></tr></thead>
+      <tbody>
+        {% for o in dfy_orders_items %}
+        <tr><td class="ih-mono">{{ o.id }}</td><td>{{ o.status|default:"—" }}</td><td class="ih-mono">{{ o.timestamp_created|default:"—" }}</td></tr>
+        {% empty %}
+        <tr><td colspan="3" style="color:var(--body-quiet-color);">No DFY orders found.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
+
+{% block instantly_scripts %}
+<script>
+  function runSuperSearch(op, btn, includeLimit = false) {
+    let filters;
+    try { filters = JSON.parse(document.getElementById("ss-filters").value); }
+    catch (err) { ihToast("Invalid filters JSON: " + err.message, false); return; }
+    const params = { search_filters: filters };
+    if (includeLimit) params.limit = 10;
+    ihExecute(op, params, { button: btn });
+  }
+</script>
+{% endblock %}

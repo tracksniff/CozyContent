@@ -1,0 +1,123 @@
+{% extends "admin/leads/instantly/_base.html" %}
+
+{% block instantly_content %}
+<div class="ih-card">
+  <div class="ih-card-header">
+    <div>
+      <h3 class="ih-card-title">{{ campaign.name|default:campaign_id }}</h3>
+      <div class="ih-mono" style="color:var(--body-quiet-color);">ID: {{ campaign_id }}</div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button type="button" class="ih-btn ih-btn-success ih-btn-sm" onclick="ihExecute('campaigns.activate', {campaign_id:'{{ campaign_id|escapejs }}'}, {button:this, reload:true})">Activate</button>
+      <button type="button" class="ih-btn ih-btn-warn ih-btn-sm" onclick="ihExecute('campaigns.pause', {campaign_id:'{{ campaign_id|escapejs }}'}, {button:this, reload:true})">Pause</button>
+      <button type="button" class="ih-btn ih-btn-ghost ih-btn-sm" onclick="ihExecute('campaigns.duplicate', {campaign_id:'{{ campaign_id|escapejs }}'}, {button:this})">Duplicate</button>
+      <button type="button" class="ih-btn ih-btn-ghost ih-btn-sm" onclick="ihExecute('campaigns.export', {campaign_id:'{{ campaign_id|escapejs }}'}, {button:this})">Export JSON</button>
+      <a href="/admin/leads/instantly/leads/?campaign={{ campaign_id }}" class="ih-btn ih-btn-primary ih-btn-sm">View Leads</a>
+      <a href="/admin/leads/instantly/subsequences/?parent_campaign={{ campaign_id }}" class="ih-btn ih-btn-ghost ih-btn-sm">Subsequences</a>
+    </div>
+  </div>
+
+  <form onsubmit="return submitUpdateCampaign(event)">
+    <div class="ih-form-grid">
+      <div class="ih-field">
+        <label>Campaign Name</label>
+        <input class="ih-input" id="uc-name" value="{{ campaign.name|default:'' }}">
+      </div>
+      <div class="ih-field">
+        <label>Daily Limit</label>
+        <input class="ih-input" id="uc-daily-limit" type="number" value="{{ campaign.daily_limit|default:'' }}">
+      </div>
+      <div class="ih-field">
+        <label>Email Gap (minutes)</label>
+        <input class="ih-input" id="uc-email-gap" type="number" value="{{ campaign.email_gap|default:'' }}">
+      </div>
+      <div class="ih-field">
+        <label>Sending Accounts (comma-separated)</label>
+        <input class="ih-input" id="uc-email-list" value="{% if campaign.email_list %}{{ campaign.email_list|join:', ' }}{% endif %}">
+      </div>
+    </div>
+
+    <div style="display:flex;gap:16px;flex-wrap:wrap;margin:8px 0 14px;">
+      <label><input type="checkbox" id="uc-stop-reply" {% if campaign.stop_on_reply %}checked{% endif %}> Stop on Reply</label>
+      <label><input type="checkbox" id="uc-open-track" {% if campaign.open_tracking %}checked{% endif %}> Open Tracking</label>
+      <label><input type="checkbox" id="uc-link-track" {% if campaign.link_tracking %}checked{% endif %}> Link Tracking</label>
+      <label><input type="checkbox" id="uc-text-only" {% if campaign.text_only %}checked{% endif %}> Text Only</label>
+    </div>
+
+    <div class="ih-field">
+      <label>Advanced PATCH JSON Override (optional — e.g. sequences or campaign_schedule JSON)</label>
+      <textarea class="ih-textarea" id="uc-extra-json" placeholder='{"sequences": [...], "campaign_schedule": {...}}'></textarea>
+    </div>
+
+    <button type="submit" class="ih-btn ih-btn-primary" id="uc-submit-btn">Save Campaign Updates (PATCH)</button>
+  </form>
+</div>
+
+<div class="ih-grid-2">
+  <div class="ih-card">
+    <div class="ih-card-header">
+      <h3 class="ih-card-title">🏷️ Add Campaign Variables</h3>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;">
+      <input class="ih-input" id="uc-variables" placeholder="preview_url, category, mobile_performance">
+      <button type="button" class="ih-btn ih-btn-primary" onclick="addVariables(this)">Add Variables</button>
+    </div>
+  </div>
+
+  <div class="ih-card">
+    <div class="ih-card-header">
+      <h3 class="ih-card-title">🩺 Sending Status &amp; Analytics</h3>
+    </div>
+    <pre class="ih-output" style="max-height:240px;">{{ sending_status_json|default:"No status available" }}</pre>
+  </div>
+</div>
+
+<div class="ih-card">
+  <div class="ih-card-header">
+    <h3 class="ih-card-title">Raw Campaign JSON</h3>
+  </div>
+  <pre class="ih-output">{{ campaign_json }}</pre>
+</div>
+{% endblock %}
+
+{% block instantly_scripts %}
+<script>
+  async function submitUpdateCampaign(e) {
+    e.preventDefault();
+    const btn = document.getElementById("uc-submit-btn");
+    const params = {
+      campaign_id: "{{ campaign_id|escapejs }}",
+      name: document.getElementById("uc-name").value.trim() || null,
+      stop_on_reply: document.getElementById("uc-stop-reply").checked,
+      open_tracking: document.getElementById("uc-open-track").checked,
+      link_tracking: document.getElementById("uc-link-track").checked,
+      text_only: document.getElementById("uc-text-only").checked,
+    };
+    const daily = document.getElementById("uc-daily-limit").value.trim();
+    if (daily) params.daily_limit = parseInt(daily, 10);
+    const gap = document.getElementById("uc-email-gap").value.trim();
+    if (gap) params.email_gap = parseInt(gap, 10);
+    const emailRaw = document.getElementById("uc-email-list").value.trim();
+    if (emailRaw) params.email_list = emailRaw.split(",").map(s => s.trim()).filter(Boolean);
+
+    const extraRaw = document.getElementById("uc-extra-json").value.trim();
+    if (extraRaw) {
+      try {
+        params.extra = JSON.parse(extraRaw);
+      } catch (err) {
+        ihToast("Invalid Extra JSON: " + err.message, false);
+        return false;
+      }
+    }
+    await ihExecute("campaigns.update", params, { button: btn, reload: true });
+    return false;
+  }
+
+  function addVariables(btn) {
+    const raw = document.getElementById("uc-variables").value.trim();
+    if (!raw) return ihToast("Enter variable names separated by commas", false);
+    const vars = raw.split(",").map(s => s.trim()).filter(Boolean);
+    ihExecute("campaigns.add_variables", { campaign_id: "{{ campaign_id|escapejs }}", variables: vars }, { button: btn });
+  }
+</script>
+{% endblock %}

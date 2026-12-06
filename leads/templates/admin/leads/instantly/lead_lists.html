@@ -1,0 +1,62 @@
+{% extends "admin/leads/instantly/_base.html" %}
+
+{% block instantly_content %}
+<div class="ih-card">
+  <div class="ih-card-header"><h3 class="ih-card-title">➕ Create Lead List</h3></div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+    <input class="ih-input" id="ll-name" placeholder="e.g. UK Roofers Q4" style="max-width:340px;">
+    <button type="button" class="ih-btn ih-btn-primary" onclick="createLeadList(this)">Create List</button>
+  </div>
+</div>
+
+<div class="ih-card">
+  <div class="ih-card-header">
+    <h3 class="ih-card-title">📋 Lead Lists ({{ lead_lists_items|length }})</h3>
+    <form method="get" style="display:flex;gap:8px;">
+      <input class="ih-input" name="search" value="{{ search }}" placeholder="Search lists...">
+      <button type="submit" class="ih-btn ih-btn-ghost ih-btn-sm">Filter</button>
+    </form>
+  </div>
+  <div class="ih-table-wrap">
+    <table class="ih-table">
+      <thead>
+        <tr><th>Name</th><th>List ID</th><th>Created</th><th>Actions</th></tr>
+      </thead>
+      <tbody>
+        {% for lst in lead_lists_items %}
+        <tr>
+          <td><strong>{{ lst.name }}</strong></td>
+          <td class="ih-mono">{{ lst.id }}</td>
+          <td class="ih-mono">{{ lst.timestamp_created|default:"—"|truncatechars:19 }}</td>
+          <td style="white-space:nowrap;display:flex;gap:6px;flex-wrap:wrap;">
+            <a href="/admin/leads/instantly/leads/?list_id={{ lst.id }}" class="ih-btn ih-btn-primary ih-btn-sm">View Leads</a>
+            <button type="button" class="ih-btn ih-btn-ghost ih-btn-sm" onclick="renameLeadList('{{ lst.id|escapejs }}', '{{ lst.name|escapejs }}', this)">Rename</button>
+            <button type="button" class="ih-btn ih-btn-ghost ih-btn-sm" onclick="ihExecute('lead_lists.verification_stats', {list_id:'{{ lst.id|escapejs }}'}, {button:this})">Verify Stats</button>
+            <button type="button" class="ih-btn ih-btn-danger ih-btn-sm" onclick="if(confirm('Delete list {{ lst.name|escapejs }}?')) ihExecute('lead_lists.delete', {list_id:'{{ lst.id|escapejs }}'}, {button:this, reload:true})">Delete</button>
+          </td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="4" style="color:var(--body-quiet-color);">No lead lists found.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
+
+{% block instantly_scripts %}
+<script>
+  function createLeadList(btn) {
+    const name = document.getElementById("ll-name").value.trim();
+    if (!name) return ihToast("Enter a list name", false);
+    ihExecute("lead_lists.create", { name }, { button: btn, reload: true });
+  }
+
+  function renameLeadList(id, currentName, btn) {
+    const name = prompt("New name for list:", currentName);
+    if (name && name.trim()) {
+      ihExecute("lead_lists.update", { list_id: id, name: name.trim() }, { button: btn, reload: true });
+    }
+  }
+</script>
+{% endblock %}

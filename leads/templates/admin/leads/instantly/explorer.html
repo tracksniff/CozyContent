@@ -1,0 +1,82 @@
+{% extends "admin/leads/instantly/_base.html" %}
+
+{% block instantly_content %}
+<div class="ih-grid-2">
+  <div class="ih-card">
+    <div class="ih-card-header">
+      <h3 class="ih-card-title">🧪 Interactive Instantly API v2 Runner</h3>
+      <span class="ih-badge ih-badge-indigo">{{ total_operations }} Operations</span>
+    </div>
+    <div class="ih-field">
+      <label>Filter Operations</label>
+      <input class="ih-input" id="exp-filter" placeholder="Filter by name or path (e.g. campaigns, leads.update)..." oninput="filterOperations()">
+    </div>
+    <div class="ih-field">
+      <label>Selected Operation</label>
+      <input class="ih-input ih-mono" id="exp-op" value="campaigns.list">
+    </div>
+    <div class="ih-field">
+      <label>Workspace Override ID (optional <code>x-as-workspace</code>)</label>
+      <input class="ih-input ih-mono" id="exp-ws" placeholder="Optional sub-workspace UUID">
+    </div>
+    <div class="ih-field">
+      <label>JSON Parameters (passed directly to the Python operation function)</label>
+      <textarea class="ih-textarea" id="exp-params" style="min-height:170px;">{
+  "limit": 25
+}</textarea>
+    </div>
+    <button type="button" class="ih-btn ih-btn-primary" id="exp-run-btn" onclick="runExplorerOp(this)">Execute Operation</button>
+  </div>
+
+  <div class="ih-card" style="max-height:620px;overflow-y:auto;">
+    <div class="ih-card-header"><h3 class="ih-card-title">📚 All Modular Operations</h3></div>
+    {% for category, ops in grouped_operations.items %}
+    <div class="exp-cat" style="margin-bottom:16px;">
+      <div style="font-size:12px;font-weight:700;text-transform:uppercase;color:var(--body-quiet-color);margin-bottom:6px;">{{ category }} ({{ ops|length }})</div>
+      {% for op in ops %}
+      <div class="exp-item" data-search="{{ op.key }} {{ op.path }} {{ op.summary }}" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 9px;border:1px solid var(--hairline-color);border-radius:8px;margin-bottom:6px;cursor:pointer;" onclick="selectOperation('{{ op.key|escapejs }}')">
+        <div>
+          <div>
+            <span class="ih-badge {% if op.method == 'GET' %}ih-badge-green{% elif op.method == 'POST' %}ih-badge-indigo{% elif op.method == 'PATCH' %}ih-badge-amber{% else %}ih-badge-red{% endif %}">{{ op.method }}</span>
+            <strong class="ih-mono" style="margin-left:4px;">{{ op.key }}</strong>
+          </div>
+          <div style="font-size:12px;color:var(--body-quiet-color);margin-top:2px;">{{ op.summary }} &middot; <span class="ih-mono">{{ op.path }}</span></div>
+        </div>
+        <span style="font-size:12px;font-weight:600;color:#4f46e5;">Load &rarr;</span>
+      </div>
+      {% endfor %}
+    </div>
+    {% endfor %}
+  </div>
+</div>
+{% endblock %}
+
+{% block instantly_scripts %}
+{{ samples_map|json_script:"ih-samples-map" }}
+<script>
+  const IH_SAMPLES = JSON.parse(document.getElementById("ih-samples-map").textContent || "{}");
+  function selectOperation(key) {
+    document.getElementById("exp-op").value = key;
+    document.getElementById("exp-params").value = JSON.stringify(IH_SAMPLES[key] || {}, null, 2);
+  }
+  function filterOperations() {
+    const q = document.getElementById("exp-filter").value.toLowerCase().trim();
+    document.querySelectorAll(".exp-item").forEach(el => {
+      const hay = (el.getAttribute("data-search") || "").toLowerCase();
+      el.style.display = (!q || hay.includes(q)) ? "flex" : "none";
+    });
+  }
+  function runExplorerOp(btn) {
+    const op = document.getElementById("exp-op").value.trim();
+    const ws = document.getElementById("exp-ws").value.trim();
+    let params = {};
+    try {
+      const raw = document.getElementById("exp-params").value.trim();
+      if (raw) params = JSON.parse(raw);
+    } catch (err) {
+      return ihToast("Invalid JSON params: " + err.message, false);
+    }
+    ihExecute(op, params, { button: btn, workspaceId: ws });
+  }
+</script>
+{% endblock %}

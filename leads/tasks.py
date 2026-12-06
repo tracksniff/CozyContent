@@ -1,23 +1,21 @@
+import json
 import logging
 from datetime import timedelta
 
 from celery import shared_task
+from celery.exceptions import SoftTimeLimitExceeded
 from django.conf import settings
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.db.models import Q
 from django.utils import timezone
 
-
-import json
-
-
 from .models import Business, OutreachQueue, WebsitePreview
 from .services.html_check_service import quick_check
-from .services.preview_service import build_preview
+from .services.instantly_service import LeadUploadResult, add_leads_to_campaign
 from .services.outscraper_service import search
 from .services.pagespeed_service import score as pagespeed_score
+from .services.preview_service import build_preview
 from .services.scoring_service import calculate_outdated_score
-from .services.brevo_service import send_outreach_email
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +35,9 @@ LOCATIONS = [
     "Northampton", "Stevenage", "Hitchin", "Welwyn Garden City",
     "Leighton Buzzard", "Biggleswade", "Flitwick", "Ampthill",
 ]
+
+# Arbitrary 64-bit integer for PostgreSQL advisory lock serializing outreach claims.
+_OUTREACH_ADVISORY_LOCK_ID = 839201475
 
 
 def _upsert(payload: dict) -> str:
@@ -64,7 +65,7 @@ def _upsert(payload: dict) -> str:
     return "created" if created else "updated"
 
 
-@shared_task(name="leads.scrape_all_businesses")
+@shared_task(name="leads.scrape_all_businesses", soft_time_limit=3300, time_limit=3600)
 def scrape_all_businesses() -> dict:
     """Scrape every (category, location) combo via Outscraper and upsert results.
 
@@ -73,55 +74,59 @@ def scrape_all_businesses() -> dict:
     limit = getattr(settings, "OUTSCRAPER_LIMIT_PER_QUERY", 100)
     totals = {"created": 0, "updated": 0, "skipped": 0, "queries": 0, "errors": 0}
 
-    for category, query in CATEGORY_QUERIES.items():
-        for location in LOCATIONS:
-            totals["queries"] += 1
-            try:
-                rows = list(search(query, location, category=category, limit=limit))
-            except Exception:
-                logger.exception("Outscraper query failed: %s / %s", category, location)
-                totals["errors"] += 1
-                continue
+    try:
+        for category, query in CATEGORY_QUERIES.items():
+            for location in LOCATIONS:
+                totals["queries"] += 1
+                try:
+                    rows = list(search(query, location, category=category, limit=limit))
+                except SoftTimeLimitExceeded:
+                    raise
+                except Exception:
+                    logger.exception("Outscraper query failed: %s / %s", category, location)
+                    totals["errors"] += 1
+                    continue
 
-            per_query = {"created": 0, "updated": 0, "skipped": 0}
-            for row in rows:
-                result = _upsert(row)
-                per_query[result] += 1
-                totals[result] += 1
+                per_query = {"created": 0, "updated": 0, "skipped": 0}
+                for row in rows:
+                    result = _upsert(row)
+                    per_query[result] += 1
+                    totals[result] += 1
 
-            logger.info(
-                "Scraped %s / %s — %d results (created=%d, updated=%d, skipped=%d)",
-                category, location, len(rows),
-                per_query["created"], per_query["updated"], per_query["skipped"],
-            )
+                logger.info(
+                    "Scraped %s / %s — %d results (created=%d, updated=%d, skipped=%d)",
+                    category, location, len(rows),
+                    per_query["created"], per_query["updated"], per_query["skipped"],
+                )
+    except SoftTimeLimitExceeded:
+        totals["timed_out"] = True
+        logger.warning("scrape_all_businesses hit soft time limit; partial totals: %s", totals)
+        return totals
 
     logger.info("scrape_all_businesses finished: %s", totals)
     return totals
 
 
-@shared_task(name="leads.test_single_scrape_task")
+@shared_task(name="leads.test_single_scrape_task", soft_time_limit=120, time_limit=180)
 def test_single_scrape_task() -> str:
     """Debug task: Scrape 1 result and log the RAW JSON response."""
-
     category = "plumbing"
     query = CATEGORY_QUERIES[category]
     location = LOCATIONS[0]
-    
+
     search_term = f"{query} in {location}, UK"
     logger.info("DEBUG: Starting test scrape for %r", search_term)
-    
+
     try:
-        # Use our search function which includes normalization and custom email scraping
         results = list(search(query, location, category=category, limit=1))
-        
+
         if not results:
             logger.warning("DEBUG: No results returned from search.")
             return "No results"
 
-        # Log the first normalized result (this is what goes into the DB)
         normalized_data = results[0]
         logger.info("DEBUG: NORMALIZED DATA (READY FOR DB):\n%s", json.dumps(normalized_data, indent=2))
-        
+
         if normalized_data.get("email"):
             logger.info("DEBUG: SUCCESS! Found email: %s", normalized_data["email"])
         else:
@@ -134,7 +139,7 @@ def test_single_scrape_task() -> str:
 
 
 # ---------------------------------------------------------------------------
-# Daily website audit pipeline
+# Website audit pipeline
 # ---------------------------------------------------------------------------
 
 
@@ -152,9 +157,16 @@ def _select_audit_candidates(batch_size: int, refresh_days: int):
 
 
 def _enqueue_outreach(business: Business, reason: str) -> bool:
-    """Queue a business for email outreach, idempotent on active entries."""
-    if not business.email:
+    """Queue a business for email outreach if eligible and never contacted."""
+    if not business.email or business.do_not_contact or business.instantly_added_at:
         return False
+
+    if OutreachQueue.objects.filter(
+        business=business,
+        status=OutreachQueue.STATUS_SENT,
+    ).exists():
+        return False
+
     try:
         with transaction.atomic():
             OutreachQueue.objects.create(
@@ -169,16 +181,9 @@ def _enqueue_outreach(business: Business, reason: str) -> bool:
     return True
 
 
-@shared_task(name="leads.audit_website_batch")
+@shared_task(name="leads.audit_website_batch", soft_time_limit=1800, time_limit=2100)
 def audit_website_batch() -> dict:
-    """Score one daily batch of business websites via PageSpeed Insights.
-
-    Pipeline per business:
-        1. Quick HTML check (free, fast).
-        2. If bad → mark html_failed, continue.
-        3. PageSpeed mobile + desktop → save scores.
-        4. If mobile performance < threshold → enqueue for outreach.
-    """
+    """Score one batch of business websites via PageSpeed Insights."""
     batch_size = getattr(settings, "AUDIT_BATCH_SIZE", 50)
     threshold = getattr(settings, "AUDIT_OUTDATED_THRESHOLD", 50)
     refresh_days = getattr(settings, "AUDIT_REFRESH_DAYS", 30)
@@ -192,21 +197,28 @@ def audit_website_batch() -> dict:
         "queued": 0,
     }
 
-    for business in candidates:
-        try:
-            _audit_one(business, threshold, stats)
-        except Exception:
-            logger.exception("Audit crashed for business %s", business.pk)
-            business.audit_status = Business.AUDIT_ERROR
-            business.last_audited_at = timezone.now()
-            business.save(update_fields=["audit_status", "last_audited_at", "updated_at"])
-            stats["errors"] += 1
+    try:
+        for business in candidates:
+            try:
+                _audit_one(business, threshold, stats)
+            except SoftTimeLimitExceeded:
+                raise
+            except Exception:
+                logger.exception("Audit crashed for business %s", business.pk)
+                business.audit_status = Business.AUDIT_ERROR
+                business.last_audited_at = timezone.now()
+                business.save(update_fields=["audit_status", "last_audited_at", "updated_at"])
+                stats["errors"] += 1
+    except SoftTimeLimitExceeded:
+        stats["timed_out"] = True
+        logger.warning("audit_website_batch hit soft time limit; partial stats: %s", stats)
+        return stats
 
     logger.info("audit_website_batch finished: %s", stats)
     return stats
 
 
-@shared_task(name="leads.audit_single_business")
+@shared_task(name="leads.audit_single_business", soft_time_limit=180, time_limit=240)
 def audit_single_business(business_id: int) -> dict:
     """Audit a single business by ID (HTML check + PageSpeed)."""
     threshold = getattr(settings, "AUDIT_OUTDATED_THRESHOLD", 50)
@@ -216,7 +228,7 @@ def audit_single_business(business_id: int) -> dict:
         business = Business.objects.get(pk=business_id)
         if not business.website:
             return {"error": "Business has no website"}
-        
+
         _audit_one(business, threshold, stats)
     except Business.DoesNotExist:
         return {"error": f"Business {business_id} not found"}
@@ -269,9 +281,9 @@ def _audit_one(business: Business, threshold: int, stats: dict) -> None:
 
     # 4. Comprehensive Scoring
     score, priority = calculate_outdated_score(
-        url=url, 
-        html=html.html or "", 
-        mobile_pagespeed=mobile.performance
+        url=url,
+        html=html.html or "",
+        mobile_pagespeed=mobile.performance,
     )
 
     business.outdated_score = score
@@ -283,9 +295,8 @@ def _audit_one(business: Business, threshold: int, stats: dict) -> None:
     business.save()
     stats["scored"] += 1
 
-    # 5. Outdated → generate a personalised preview, then queue outreach.
+    # 5. Outdated -> generate a personalised preview, then queue outreach.
     if business.is_outdated:
-        # Build the preview first so the outreach email can link to it.
         generate_preview_for_business.delay(business.pk)
         reason = f"score {score} ({priority} priority)"
         if _enqueue_outreach(business, reason):
@@ -293,63 +304,199 @@ def _audit_one(business: Business, threshold: int, stats: dict) -> None:
             logger.info("Queued outreach for %s — %s", business.name, reason)
 
 
-@shared_task(name="leads.process_outreach_queue")
-def process_outreach_queue() -> dict:
-    """Send queued outreach emails via Brevo — gated and rate-limited.
+# ---------------------------------------------------------------------------
+# Outreach queue processing & recovery
+# ---------------------------------------------------------------------------
 
-    Two safety controls:
-      * OUTREACH_ENABLED master switch (default False). While off, this task is
-        a no-op no matter how it's triggered (schedule or admin) — so nothing is
-        ever sent until you deliberately turn it on.
-      * OUTREACH_DAILY_LIMIT (default 50). Caps total sends per UTC day, counting
-        anything already sent today, so re-runs can't exceed the daily quota.
+
+def _reset_stale_sending(now=None) -> int:
+    """Return rows stuck in 'sending' beyond the timeout back to 'queued'."""
+    now = now or timezone.now()
+    stale_minutes = getattr(settings, "OUTREACH_STALE_SENDING_MINUTES", 15)
+    cutoff = now - timedelta(minutes=stale_minutes)
+    reset_count = OutreachQueue.objects.filter(
+        status=OutreachQueue.STATUS_SENDING,
+        updated_at__lt=cutoff,
+    ).update(
+        status=OutreachQueue.STATUS_QUEUED,
+        scheduled_at=now,
+        last_error="Reset from stuck sending state",
+        updated_at=now,
+    )
+    if reset_count:
+        logger.warning("Reset %d stale 'sending' outreach entries back to queued", reset_count)
+    return reset_count
+
+
+@shared_task(name="leads.reset_stuck_sending_outreach", soft_time_limit=60, time_limit=90)
+def reset_stuck_sending_outreach() -> dict:
+    """Periodic task to recover OutreachQueue rows orphaned in 'sending'."""
+    return {"reset": _reset_stale_sending()}
+
+
+def _claim_outreach_batch(daily_limit: int, batch_cap: int) -> tuple[list[OutreachQueue], int, bool]:
+    """Atomically reserve up to ``daily_limit`` due rows into ``STATUS_SENDING``.
+
+    Returns ``(claimed_entries, sent_today, daily_limit_reached)``.
     """
+    now = timezone.now()
+    day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    with transaction.atomic():
+        if connection.vendor == "postgresql":
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_xact_lock(%s)", [_OUTREACH_ADVISORY_LOCK_ID])
+
+        sent_today = OutreachQueue.objects.filter(
+            status=OutreachQueue.STATUS_SENT,
+            sent_at__gte=day_start,
+        ).count()
+        in_flight = OutreachQueue.objects.filter(
+            status=OutreachQueue.STATUS_SENDING,
+        ).count()
+
+        remaining = max(0, daily_limit - sent_today - in_flight)
+        if remaining == 0:
+            return [], sent_today, True
+
+        take = min(remaining, batch_cap)
+        claimed = list(
+            OutreachQueue.objects
+            .select_for_update(skip_locked=True)
+            .filter(status=OutreachQueue.STATUS_QUEUED, scheduled_at__lte=now)
+            .select_related("business")
+            .order_by("scheduled_at", "id")[:take]
+        )
+        if claimed:
+            OutreachQueue.objects.filter(pk__in=[e.pk for e in claimed]).update(
+                status=OutreachQueue.STATUS_SENDING,
+                updated_at=now,
+            )
+            for entry in claimed:
+                entry.status = OutreachQueue.STATUS_SENDING
+
+    return claimed, sent_today, False
+
+
+def _apply_upload_result(entry: OutreachQueue, result: LeadUploadResult, max_attempts: int, stats: dict) -> None:
+    """Persist the outcome of an Instantly upload attempt onto an OutreachQueue row."""
+    now = timezone.now()
+
+    if result.is_sent_equivalent:
+        entry.status = OutreachQueue.STATUS_SENT
+        entry.sent_at = now
+        entry.last_error = "" if result.status == "uploaded" else result.detail[:500]
+        entry.save(update_fields=["status", "sent_at", "last_error", "updated_at"])
+        stats["sent"] += 1
+        return
+
+    if result.status == "blocklisted":
+        entry.status = OutreachQueue.STATUS_SKIPPED
+        entry.reason = result.detail[:255]
+        entry.last_error = ""
+        entry.save(update_fields=["status", "reason", "last_error", "updated_at"])
+        stats["skipped"] += 1
+        return
+
+    if result.status == "invalid":
+        entry.status = OutreachQueue.STATUS_FAILED
+        entry.attempts += 1
+        entry.last_error = result.detail[:1000]
+        entry.save(update_fields=["status", "attempts", "last_error", "updated_at"])
+        stats["failed"] += 1
+        return
+
+    # "retry" or "no_preview" -> exponential backoff up to max_attempts
+    if result.status == "no_preview":
+        generate_preview_for_business.delay(entry.business_id)
+
+    entry.attempts += 1
+    entry.last_error = result.detail[:1000]
+    if entry.attempts >= max_attempts:
+        entry.status = OutreachQueue.STATUS_FAILED
+        entry.save(update_fields=["status", "attempts", "last_error", "updated_at"])
+        stats["failed"] += 1
+    else:
+        delay_minutes = min(15 * (2 ** (entry.attempts - 1)), 24 * 60)
+        entry.status = OutreachQueue.STATUS_QUEUED
+        entry.scheduled_at = now + timedelta(minutes=delay_minutes)
+        entry.save(update_fields=["status", "attempts", "last_error", "scheduled_at", "updated_at"])
+        stats["retried"] += 1
+
+
+@shared_task(name="leads.process_outreach_queue", soft_time_limit=300, time_limit=360)
+def process_outreach_queue() -> dict:
+    """Send queued outreach emails via Instantly API — locked, gated, and rate-limited."""
     if not getattr(settings, "OUTREACH_ENABLED", False):
         logger.info("Outreach is OFF (OUTREACH_ENABLED=False) — not sending.")
-        return {"sent": 0, "failed": 0, "skipped": 0, "disabled": True}
+        return {"sent": 0, "failed": 0, "skipped": 0, "retried": 0, "disabled": True}
+
+    _reset_stale_sending()
 
     daily_limit = getattr(settings, "OUTREACH_DAILY_LIMIT", 50)
-    day_start = timezone.now().replace(hour=0, minute=0, second=0, microsecond=0)
-    sent_today = OutreachQueue.objects.filter(
-        status=OutreachQueue.STATUS_SENT, sent_at__gte=day_start
-    ).count()
-    remaining = max(0, daily_limit - sent_today)
-    if remaining == 0:
+    batch_cap = getattr(settings, "OUTREACH_BATCH_SIZE", daily_limit)
+    max_attempts = getattr(settings, "OUTREACH_MAX_ATTEMPTS", 5)
+
+    claimed, sent_today, limit_reached = _claim_outreach_batch(daily_limit, batch_cap)
+    if limit_reached:
         logger.info("Daily outreach limit reached (%d) — nothing more today.", daily_limit)
-        return {"sent": 0, "failed": 0, "skipped": 0, "daily_limit_reached": True}
+        return {
+            "sent": 0,
+            "failed": 0,
+            "skipped": 0,
+            "retried": 0,
+            "daily_limit_reached": True,
+        }
 
-    batch_size = min(remaining, getattr(settings, "OUTREACH_BATCH_SIZE", daily_limit))
-    queue = OutreachQueue.objects.filter(
-        status=OutreachQueue.STATUS_QUEUED,
-        scheduled_at__lte=timezone.now()
-    ).select_related("business")[:batch_size]
+    stats = {
+        "sent": 0,
+        "failed": 0,
+        "skipped": 0,
+        "retried": 0,
+        "daily_limit": daily_limit,
+        "sent_today": sent_today,
+    }
+    if not claimed:
+        return stats
 
-    stats = {"sent": 0, "failed": 0, "skipped": 0, "daily_limit": daily_limit, "sent_today": sent_today}
+    already_sent_ids = set(
+        OutreachQueue.objects.filter(
+            business_id__in=[e.business_id for e in claimed],
+            status=OutreachQueue.STATUS_SENT,
+        ).values_list("business_id", flat=True)
+    )
 
-    for entry in queue:
+    to_upload: list[OutreachQueue] = []
+    for entry in claimed:
         business = entry.business
-        if not business.email:
+        if business.do_not_contact:
+            entry.status = OutreachQueue.STATUS_SKIPPED
+            entry.reason = f"do_not_contact ({business.do_not_contact_reason or 'opted out'})"[:255]
+            entry.save(update_fields=["status", "reason", "updated_at"])
+            stats["skipped"] += 1
+        elif entry.business_id in already_sent_ids:
+            entry.status = OutreachQueue.STATUS_SKIPPED
+            entry.reason = "Already sent previously"
+            entry.save(update_fields=["status", "reason", "updated_at"])
+            stats["skipped"] += 1
+        elif not business.email:
             entry.status = OutreachQueue.STATUS_SKIPPED
             entry.reason = "No email address"
-            entry.save()
+            entry.save(update_fields=["status", "reason", "updated_at"])
             stats["skipped"] += 1
-            continue
-
-        entry.status = OutreachQueue.STATUS_SENDING
-        entry.save()
-
-        success = send_outreach_email(business)
-        if success:
-            entry.status = OutreachQueue.STATUS_SENT
-            entry.sent_at = timezone.now()
-            entry.save()
-            stats["sent"] += 1
         else:
-            entry.status = OutreachQueue.STATUS_FAILED
-            entry.attempts += 1
-            entry.last_error = "Brevo API error"
-            entry.save()
-            stats["failed"] += 1
+            to_upload.append(entry)
+
+    if not to_upload:
+        return stats
+
+    results = add_leads_to_campaign([entry.business for entry in to_upload])
+    for entry in to_upload:
+        result = results.get(
+            entry.business_id,
+            LeadUploadResult("retry", "Missing result from Instantly bulk upload"),
+        )
+        _apply_upload_result(entry, result, max_attempts, stats)
 
     return stats
 
@@ -359,13 +506,9 @@ def process_outreach_queue() -> dict:
 # ---------------------------------------------------------------------------
 
 
-@shared_task(name="leads.generate_preview_for_business")
+@shared_task(name="leads.generate_preview_for_business", soft_time_limit=60, time_limit=90)
 def generate_preview_for_business(business_id: int) -> dict:
-    """Build (or refresh) the personalised preview site for one business.
-
-    Triggered automatically when a website is marked ``is_outdated``; also
-    runnable on demand from the admin.
-    """
+    """Build (or refresh) the personalised preview site for one business."""
     try:
         business = Business.objects.get(pk=business_id)
     except Business.DoesNotExist:
@@ -386,14 +529,9 @@ def generate_preview_for_business(business_id: int) -> dict:
     }
 
 
-@shared_task(name="leads.generate_missing_previews")
+@shared_task(name="leads.generate_missing_previews", soft_time_limit=120, time_limit=180)
 def generate_missing_previews(limit: int | None = None) -> dict:
-    """Backfill previews for outdated businesses that don't have one yet.
-
-    New audits already trigger a preview when a site is marked outdated; this
-    catches businesses that became outdated before previews existed (or whose
-    preview expired and was cleaned up), so a site is ready before outreach.
-    """
+    """Backfill previews for outdated businesses that don't have one yet."""
     limit = limit or getattr(settings, "PREVIEW_BACKFILL_BATCH", 100)
     candidates = list(
         Business.objects.filter(is_outdated=True, previews__isnull=True)[:limit]
@@ -405,9 +543,9 @@ def generate_missing_previews(limit: int | None = None) -> dict:
     return {"queued": len(candidates)}
 
 
-@shared_task(name="leads.expire_old_previews")
+@shared_task(name="leads.expire_old_previews", soft_time_limit=120, time_limit=180)
 def expire_old_previews() -> dict:
-    """Delete unclaimed previews past their 30-day expiry to manage storage."""
+    """Delete unclaimed previews past their expiry to manage storage."""
     now = timezone.now()
     stale = WebsitePreview.objects.filter(is_claimed=False, expires_at__lt=now)
     count = stale.count()

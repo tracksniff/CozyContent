@@ -20,22 +20,26 @@ def _client() -> ApiClient:
     return ApiClient(api_key=api_key)
 
 
-from .email_scraper_service import extract_emails_from_url
+from .email_scraper_service import extract_emails_from_url, filter_and_rank_emails
 
 def _normalize(row: dict, *, category: str, location: str) -> dict:
     """Map an Outscraper Google-Maps result into our Business field shape."""
     # Outscraper uses "website" in recent API versions
     website = row.get("website") or row.get("site") or None
 
-    email = None
-    # 1. Try to get email from Outscraper enrichment first
+    raw_candidates = []
     emails_list = row.get("emails")
-    if isinstance(emails_list, list) and emails_list:
-        email = emails_list[0]
-    else:
-        email = row.get("email_1") or row.get("email") or row.get("email_2")
+    if isinstance(emails_list, list):
+        raw_candidates.extend(e for e in emails_list if isinstance(e, str))
+    for key in ("email_1", "email", "email_2"):
+        val = row.get(key)
+        if isinstance(val, str) and val.strip():
+            raw_candidates.append(val)
 
-    # 2. If no email from Outscraper but we HAVE a website, scrape it ourselves!
+    usable = filter_and_rank_emails(raw_candidates, site_url=website)
+    email = usable[0] if usable else None
+
+    # 2. If no usable email from Outscraper but we HAVE a website, scrape it ourselves!
     if not email and website:
         scraped_emails = extract_emails_from_url(website)
         if scraped_emails:

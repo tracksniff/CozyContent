@@ -1,0 +1,173 @@
+{% extends "admin/app_index.html" %}
+{% load i18n %}
+
+{% block extrastyle %}
+{{ block.super }}
+<style>
+  .instantly-hub-hero {
+    background: linear-gradient(135deg, #1e1b4b 0%, #312e81 50%, #4338ca 100%);
+    color: #fff;
+    border-radius: 14px;
+    padding: 24px 28px;
+    margin-bottom: 24px;
+    box-shadow: 0 10px 30px rgba(49, 46, 129, 0.22);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 18px;
+  }
+  .instantly-hub-hero h2 {
+    margin: 0 0 6px;
+    font-size: 22px;
+    font-weight: 700;
+    color: #fff;
+    background: none !important;
+    padding: 0 !important;
+  }
+  .instantly-hub-hero p {
+    margin: 0;
+    color: rgba(255, 255, 255, 0.84);
+    font-size: 14px;
+    max-width: 640px;
+  }
+  .instantly-hero-cta {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    background: #fff;
+    color: #312e81 !important;
+    padding: 10px 18px;
+    border-radius: 9px;
+    font-weight: 700;
+    font-size: 14px;
+    text-decoration: none !important;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+    transition: transform 0.15s ease;
+  }
+  .instantly-hero-cta:hover {
+    transform: translateY(-2px);
+  }
+  .instantly-launchpad {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 14px;
+    margin-bottom: 28px;
+  }
+  .instantly-tile {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 16px 18px;
+    border-radius: 12px;
+    border: 1px solid var(--hairline-color);
+    background: var(--body-bg);
+    text-decoration: none !important;
+    color: var(--body-fg) !important;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
+    transition: border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+  }
+  .instantly-tile:hover {
+    border-color: #4f46e5;
+    transform: translateY(-2px);
+    box-shadow: 0 8px 20px rgba(79, 70, 229, 0.12);
+  }
+  .instantly-tile-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-weight: 700;
+    font-size: 15px;
+  }
+  .instantly-tile-desc {
+    font-size: 12.5px;
+    color: var(--body-quiet-color);
+    line-height: 1.45;
+  }
+  .instantly-section-label {
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--body-quiet-color);
+    margin: 8px 0 12px;
+  }
+</style>
+{% endblock %}
+
+{% block content %}
+<div id="content-main" style="width:100%;">
+  <div class="instantly-hub-hero">
+    <div>
+      <h2>⚡ Instantly.ai API v2 Control Center</h2>
+      <p>
+        Manage your entire Instantly outreach infrastructure directly inside Django Admin —
+        create &amp; update campaigns, add &amp; edit leads, push local Businesses, monitor Unibox replies, warmup, analytics, webhooks, and more.
+      </p>
+    </div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;">
+      <a href="/admin/leads/instantly/" class="instantly-hero-cta">Open Instantly Hub &rarr;</a>
+      <a href="/admin/leads/instantly/explorer/" class="instantly-hero-cta" style="background:rgba(255,255,255,0.16);color:#fff !important;border:1px solid rgba(255,255,255,0.28);">API Explorer</a>
+    </div>
+  </div>
+
+  <div class="instantly-section-label">Instantly API v2 Modules</div>
+  <div class="instantly-launchpad">
+    <a class="instantly-tile" href="/admin/leads/instantly/">
+      <div class="instantly-tile-head"><span>Overview Dashboard</span><span>⚡</span></div>
+      <div class="instantly-tile-desc">Workspace status, active campaigns, unread Unibox count, and local pipeline summary.</div>
+    </a>
+    <a class="instantly-tile" href="/admin/leads/instantly/campaigns/">
+      <div class="instantly-tile-head"><span>Campaigns</span><span>📣</span></div>
+      <div class="instantly-tile-desc">Create, list, inspect, update, activate, pause, duplicate, export, and add variables.</div>
+    </a>
+    <a class="instantly-tile" href="/admin/leads/instantly/leads/">
+      <div class="instantly-tile-head"><span>Leads &amp; Sync</span><span>👥</span></div>
+      <div class="instantly-tile-desc">Create, bulk add, push local Businesses, search, update, move, merge, and assign leads.</div>
+    </a>
+    <a class="instantly-tile" href="/admin/leads/instantly/lead-lists/">
+      <div class="instantly-tile-head"><span>Lead Lists</span><span>📋</span></div>
+      <div class="instantly-tile-desc">Create and organize lead lists and inspect email verification stats.</div>
+    </a>
+    <a class="instantly-tile" href="/admin/leads/instantly/accounts/">
+      <div class="instantly-tile-head"><span>Accounts &amp; Warmup</span><span>✉️</span></div>
+      <div class="instantly-tile-desc">Manage sending mailboxes, pause/resume, enable/disable warmup, and test vitals.</div>
+    </a>
+    <a class="instantly-tile" href="/admin/leads/instantly/subsequences/">
+      <div class="instantly-tile-head"><span>Subsequences</span><span>🔀</span></div>
+      <div class="instantly-tile-desc">Create, update, pause, resume, and duplicate conditional follow-up subsequences.</div>
+    </a>
+    <a class="instantly-tile" href="/admin/leads/instantly/emails/">
+      <div class="instantly-tile-head"><span>Unibox / Emails</span><span>📥</span></div>
+      <div class="instantly-tile-desc">Read inbox threads, reply, forward, send test emails, and mark threads read.</div>
+    </a>
+    <a class="instantly-tile" href="/admin/leads/instantly/analytics/">
+      <div class="instantly-tile-head"><span>Analytics &amp; Placement</span><span>📊</span></div>
+      <div class="instantly-tile-desc">Campaign overview, daily stats, step metrics, warmup analytics, and inbox placement tests.</div>
+    </a>
+    <a class="instantly-tile" href="/admin/leads/instantly/organization/">
+      <div class="instantly-tile-head"><span>Labels, Tags &amp; Blocklist</span><span>🏷️</span></div>
+      <div class="instantly-tile-desc">Manage lead labels, AI reply prediction, custom tags, and suppression blocklist.</div>
+    </a>
+    <a class="instantly-tile" href="/admin/leads/instantly/webhooks/">
+      <div class="instantly-tile-head"><span>Webhooks &amp; Verify</span><span>🔗</span></div>
+      <div class="instantly-tile-desc">Configure webhook subscriptions, test payloads, and verify email addresses.</div>
+    </a>
+    <a class="instantly-tile" href="/admin/leads/instantly/growth/">
+      <div class="instantly-tile-head"><span>SuperSearch &amp; DFY</span><span>🚀</span></div>
+      <div class="instantly-tile-desc">Enrich leads with SuperSearch / AI and manage Done-For-You domain &amp; inbox orders.</div>
+    </a>
+    <a class="instantly-tile" href="/admin/leads/instantly/workspace/">
+      <div class="instantly-tile-head"><span>Workspace &amp; Keys</span><span>⚙️</span></div>
+      <div class="instantly-tile-desc">Workspace settings, team members, API keys, background jobs, and audit logs.</div>
+    </a>
+    <a class="instantly-tile" href="/admin/leads/instantly/explorer/">
+      <div class="instantly-tile-head"><span>Full API Explorer</span><span>🧪</span></div>
+      <div class="instantly-tile-desc">Execute all 142 modular Instantly API v2 operations interactively with live JSON.</div>
+    </a>
+  </div>
+
+  <div class="instantly-section-label">Local Django Database Models</div>
+  {% include "admin/app_list.html" with app_list=app_list show_changelinks=True %}
+</div>
+{% endblock %}

@@ -1,0 +1,50 @@
+"""Modular Instantly.ai API v2 client and per-operation modules."""
+
+from . import (
+    accounts,
+    analytics,
+    block_list,
+    campaigns,
+    custom_tags,
+    dfy_orders,
+    email_verification,
+    emails,
+    inbox_placement,
+    lead_labels,
+    lead_lists,
+    leads,
+    subsequences,
+    supersearch,
+    webhooks,
+    workspace_admin,
+    workspaces,
+)
+from .client import InstantlyAPIError, InstantlyClient, InstantlyConfigError, get_client
+from .registry import OPERATIONS, OperationSpec, invoke_operation
+
+__all__ = [
+    "InstantlyAPIError",
+    "InstantlyClient",
+    "InstantlyConfigError",
+    "OPERATIONS",
+    "OperationSpec",
+    "accounts",
+    "analytics",
+    "block_list",
+    "campaigns",
+    "custom_tags",
+    "dfy_orders",
+    "email_verification",
+    "emails",
+    "get_client",
+    "inbox_placement",
+    "invoke_operation",
+    "lead_labels",
+    "lead_lists",
+    "leads",
+    "subsequences",
+    "supersearch",
+    "webhooks",
+    "workspace_admin",
+    "workspaces",
+]

@@ -1,0 +1,99 @@
+{% extends "admin/leads/instantly/_base.html" %}
+
+{% block instantly_content %}
+<div class="ih-grid-2">
+  <!-- Lead Labels -->
+  <div class="ih-card">
+    <div class="ih-card-header"><h3 class="ih-card-title">🏷️ Lead Labels</h3></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+      <input class="ih-input" id="lbl-name" placeholder="Label name" style="flex:1;min-width:140px;">
+      <select class="ih-select" id="lbl-sentiment" style="width:130px;">
+        <option value="positive">positive</option>
+        <option value="neutral">neutral</option>
+        <option value="negative">negative</option>
+      </select>
+      <button type="button" class="ih-btn ih-btn-primary" onclick="ihExecute('lead_labels.create', {label:document.getElementById('lbl-name').value.trim(), interest_status_label:document.getElementById('lbl-sentiment').value}, {button:this, reload:true})">Add Label</button>
+    </div>
+    <div class="ih-table-wrap">
+      <table class="ih-table">
+        <thead><tr><th>Label</th><th>Sentiment</th><th>Actions</th></tr></thead>
+        <tbody>
+          {% for l in lead_labels_items %}
+          <tr>
+            <td><strong>{{ l.label }}</strong></td>
+            <td>{{ l.interest_status_label|default:"—" }}</td>
+            <td><button type="button" class="ih-btn ih-btn-danger ih-btn-sm" onclick="if(confirm('Delete label?')) ihExecute('lead_labels.delete', {label_id:'{{ l.id|escapejs }}'}, {button:this, reload:true})">Delete</button></td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="3" style="color:var(--body-quiet-color);">No custom lead labels.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--hairline-color);">
+      <label style="font-size:12px;font-weight:600;display:block;margin-bottom:6px;">🤖 Test AI Reply Label Prediction</label>
+      <div style="display:flex;gap:8px;">
+        <input class="ih-input" id="ai-reply-text" placeholder="Sure, send over pricing and a link to book!">
+        <button type="button" class="ih-btn ih-btn-ghost" onclick="ihExecute('lead_labels.ai_reply_label', {reply_text:document.getElementById('ai-reply-text').value}, {button:this})">Test AI</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Custom Tags -->
+  <div class="ih-card">
+    <div class="ih-card-header">
+      <h3 class="ih-card-title">🔖 Custom Tags</h3>
+      <button type="button" class="ih-btn ih-btn-ghost ih-btn-sm" onclick="ihExecute('custom_tags.mappings', {}, {button:this})">View Mappings</button>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+      <input class="ih-input" id="tag-label" placeholder="New tag label" style="flex:1;">
+      <button type="button" class="ih-btn ih-btn-primary" onclick="ihExecute('custom_tags.create', {label:document.getElementById('tag-label').value.trim()}, {button:this, reload:true})">Create Tag</button>
+    </div>
+    <div class="ih-table-wrap">
+      <table class="ih-table">
+        <thead><tr><th>Tag</th><th>ID</th><th>Actions</th></tr></thead>
+        <tbody>
+          {% for t in custom_tags_items %}
+          <tr>
+            <td><strong>{{ t.label }}</strong></td>
+            <td class="ih-mono">{{ t.id }}</td>
+            <td><button type="button" class="ih-btn ih-btn-danger ih-btn-sm" onclick="if(confirm('Delete tag?')) ihExecute('custom_tags.delete', {tag_id:'{{ t.id|escapejs }}'}, {button:this, reload:true})">Delete</button></td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="3" style="color:var(--body-quiet-color);">No custom tags.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- Block List -->
+<div class="ih-card">
+  <div class="ih-card-header">
+    <h3 class="ih-card-title">🚫 Global Block List ({{ block_list_items|length }})</h3>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <input class="ih-input" id="bl-val" placeholder="email@domain.com or domain.com" style="width:240px;">
+      <button type="button" class="ih-btn ih-btn-danger" onclick="ihExecute('block_list.create', {bl_value:document.getElementById('bl-val').value.trim()}, {button:this, reload:true})">Block Email/Domain</button>
+      <button type="button" class="ih-btn ih-btn-ghost" onclick="ihExecute('block_list.download', {}, {button:this})">Download CSV</button>
+    </div>
+  </div>
+  <div class="ih-table-wrap">
+    <table class="ih-table">
+      <thead><tr><th>Value</th><th>Domain?</th><th>ID</th><th>Actions</th></tr></thead>
+      <tbody>
+        {% for b in block_list_items %}
+        <tr>
+          <td class="ih-mono"><strong>{{ b.bl_value }}</strong></td>
+          <td>{{ b.is_domain|yesno:"Domain,Email" }}</td>
+          <td class="ih-mono">{{ b.id }}</td>
+          <td><button type="button" class="ih-btn ih-btn-danger ih-btn-sm" onclick="if(confirm('Remove from block list?')) ihExecute('block_list.delete', {entry_id:'{{ b.id|escapejs }}'}, {button:this, reload:true})">Remove</button></td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="4" style="color:var(--body-quiet-color);">No block list entries found.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

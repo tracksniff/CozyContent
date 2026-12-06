@@ -1,0 +1,90 @@
+{% extends "admin/leads/instantly/_base.html" %}
+
+{% block instantly_content %}
+<div class="ih-grid-2">
+  <div class="ih-card">
+    <div class="ih-card-header"><h3 class="ih-card-title">🔗 Create Webhook Subscription</h3></div>
+    <form onsubmit="return submitCreateWebhook(event)">
+      <div class="ih-field">
+        <label>Target URL *</label>
+        <input class="ih-input" id="wh-url" required value="https://api.cosycontent.com/webhooks/instantly/">
+      </div>
+      <div class="ih-form-grid">
+        <div class="ih-field">
+          <label>Event Type</label>
+          <input class="ih-input" id="wh-event" list="wh-events" value="all_events" placeholder="all_events or reply_received">
+          <datalist id="wh-events">
+            <option value="all_events">
+            {% for et in event_types %}<option value="{{ et }}">{% endfor %}
+          </datalist>
+        </div>
+        <div class="ih-field"><label>Name</label><input class="ih-input" id="wh-name" placeholder="Cozy Content Sync"></div>
+        <div class="ih-field"><label>Campaign ID (optional)</label><input class="ih-input" id="wh-camp"></div>
+      </div>
+      <div class="ih-field"><label>Custom Headers JSON (optional — e.g. X-Webhook-Secret)</label><input class="ih-input ih-mono" id="wh-headers" placeholder='{"X-Webhook-Secret": "your-secret"}'></div>
+      <button type="submit" class="ih-btn ih-btn-primary" id="wh-btn">Create Webhook</button>
+    </form>
+  </div>
+
+  <div class="ih-card">
+    <div class="ih-card-header"><h3 class="ih-card-title">✅ Email Verification</h3></div>
+    <div class="ih-field">
+      <label>Email Address</label>
+      <input class="ih-input" id="ev-email" type="email" placeholder="owner@business.co.uk">
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button type="button" class="ih-btn ih-btn-primary" onclick="ihExecute('email_verification.verify', {email:document.getElementById('ev-email').value.trim()}, {button:this})">Verify Email (POST)</button>
+      <button type="button" class="ih-btn ih-btn-ghost" onclick="ihExecute('email_verification.status', {email:document.getElementById('ev-email').value.trim()}, {button:this})">Check Status (GET)</button>
+    </div>
+  </div>
+</div>
+
+<div class="ih-card">
+  <div class="ih-card-header">
+    <h3 class="ih-card-title">📡 Configured Webhooks ({{ webhooks_items|length }})</h3>
+    <button type="button" class="ih-btn ih-btn-ghost ih-btn-sm" onclick="ihExecute('webhooks.aggregates', {}, {button:this})">View Aggregates</button>
+  </div>
+  <div class="ih-table-wrap">
+    <table class="ih-table">
+      <thead><tr><th>Name / Target</th><th>Event Type</th><th>ID</th><th>Actions</th></tr></thead>
+      <tbody>
+        {% for w in webhooks_items %}
+        <tr>
+          <td><strong>{{ w.name|default:"Webhook" }}</strong><div class="ih-mono">{{ w.target_hook_url }}</div></td>
+          <td><span class="ih-badge ih-badge-indigo">{{ w.event_type|default:"all_events" }}</span></td>
+          <td class="ih-mono">{{ w.id }}</td>
+          <td style="white-space:nowrap;display:flex;gap:6px;">
+            <button type="button" class="ih-btn ih-btn-ghost ih-btn-sm" onclick="ihExecute('webhooks.test', {webhook_id:'{{ w.id|escapejs }}'}, {button:this})">Test</button>
+            <button type="button" class="ih-btn ih-btn-success ih-btn-sm" onclick="ihExecute('webhooks.resume', {webhook_id:'{{ w.id|escapejs }}'}, {button:this})">Resume</button>
+            <button type="button" class="ih-btn ih-btn-danger ih-btn-sm" onclick="if(confirm('Delete webhook?')) ihExecute('webhooks.delete', {webhook_id:'{{ w.id|escapejs }}'}, {button:this, reload:true})">Delete</button>
+          </td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="4" style="color:var(--body-quiet-color);">No webhooks configured.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
+
+{% block instantly_scripts %}
+<script>
+  async function submitCreateWebhook(e) {
+    e.preventDefault();
+    const params = {
+      target_hook_url: document.getElementById("wh-url").value.trim(),
+      event_type: document.getElementById("wh-event").value.trim() || null,
+      name: document.getElementById("wh-name").value.trim() || null,
+      campaign: document.getElementById("wh-camp").value.trim() || null,
+    };
+    const hRaw = document.getElementById("wh-headers").value.trim();
+    if (hRaw) {
+      try { params.headers = JSON.parse(hRaw); }
+      catch (err) { ihToast("Invalid headers JSON: " + err.message, false); return false; }
+    }
+    await ihExecute("webhooks.create", params, { button: document.getElementById("wh-btn"), reload: true });
+    return false;
+  }
+</script>
+{% endblock %}

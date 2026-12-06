@@ -1,0 +1,100 @@
+{% extends "admin/leads/instantly/_base.html" %}
+
+{% block instantly_content %}
+<div class="ih-grid-2">
+  <div class="ih-card">
+    <div class="ih-card-header"><h3 class="ih-card-title">🏢 Current Workspace</h3></div>
+    <div class="ih-field">
+      <label>Workspace Name</label>
+      <div style="display:flex;gap:8px;">
+        <input class="ih-input" id="ws-name" value="{{ workspace_data.name|default:'' }}">
+        <button type="button" class="ih-btn ih-btn-primary" onclick="ihExecute('workspaces.update_current', {name:document.getElementById('ws-name').value.trim()}, {button:this, reload:true})">Update Name</button>
+      </div>
+    </div>
+    <pre class="ih-output" style="max-height:180px;">{{ workspace_json|default:"Not loaded" }}</pre>
+  </div>
+
+  <div class="ih-card">
+    <div class="ih-card-header"><h3 class="ih-card-title">🔑 API Keys ({{ api_keys_items|length }})</h3></div>
+    <div style="display:flex;gap:8px;margin-bottom:12px;">
+      <input class="ih-input" id="ak-name" placeholder="New API key name" style="flex:1;">
+      <button type="button" class="ih-btn ih-btn-primary" onclick="ihExecute('workspace_admin.create_api_key', {name:document.getElementById('ak-name').value.trim(), scopes:['all:all']}, {button:this, reload:true})">Create Key</button>
+    </div>
+    <div class="ih-table-wrap">
+      <table class="ih-table">
+        <thead><tr><th>Name</th><th>ID</th><th>Action</th></tr></thead>
+        <tbody>
+          {% for k in api_keys_items %}
+          <tr>
+            <td><strong>{{ k.name }}</strong></td>
+            <td class="ih-mono">{{ k.id }}</td>
+            <td><button type="button" class="ih-btn ih-btn-danger ih-btn-sm" onclick="if(confirm('Revoke API key?')) ihExecute('workspace_admin.delete_api_key', {api_key_id:'{{ k.id|escapejs }}'}, {button:this, reload:true})">Revoke</button></td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="3" style="color:var(--body-quiet-color);">No API keys returned.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<div class="ih-grid-2">
+  <div class="ih-card">
+    <div class="ih-card-header"><h3 class="ih-card-title">👤 Workspace Members ({{ members_items|length }})</h3></div>
+    <div class="ih-table-wrap">
+      <table class="ih-table">
+        <thead><tr><th>Email / User</th><th>Role</th><th>ID</th></tr></thead>
+        <tbody>
+          {% for m in members_items %}
+          <tr><td>{{ m.email|default:m.user_id }}</td><td>{{ m.role|default:"—" }}</td><td class="ih-mono">{{ m.id }}</td></tr>
+          {% empty %}
+          <tr><td colspan="3" style="color:var(--body-quiet-color);">No workspace members returned.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="ih-card">
+    <div class="ih-card-header"><h3 class="ih-card-title">⏳ Background Jobs ({{ jobs_items|length }})</h3></div>
+    <div class="ih-table-wrap">
+      <table class="ih-table">
+        <thead><tr><th>Type</th><th>Status</th><th>ID</th><th>Inspect</th></tr></thead>
+        <tbody>
+          {% for j in jobs_items %}
+          <tr>
+            <td>{{ j.type|default:"—" }}</td>
+            <td>{{ j.status|default:"—" }}</td>
+            <td class="ih-mono">{{ j.id|truncatechars:18 }}</td>
+            <td><button type="button" class="ih-btn ih-btn-ghost ih-btn-sm" onclick="ihExecute('workspace_admin.get_background_job', {job_id:'{{ j.id|escapejs }}'}, {button:this})">Status</button></td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="4" style="color:var(--body-quiet-color);">No background jobs found.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<div class="ih-card">
+  <div class="ih-card-header"><h3 class="ih-card-title">📜 Recent Audit Logs ({{ audit_logs_items|length }})</h3></div>
+  <div class="ih-table-wrap">
+    <table class="ih-table">
+      <thead><tr><th>Timestamp</th><th>Activity</th><th>Details</th></tr></thead>
+      <tbody>
+        {% for log in audit_logs_items %}
+        <tr>
+          <td class="ih-mono">{{ log.timestamp_created|default:"—" }}</td>
+          <td>{{ log.activity_type|default:"—" }}</td>
+          <td class="ih-mono">{{ log|truncatechars:110 }}</td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="3" style="color:var(--body-quiet-color);">No audit logs returned.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
