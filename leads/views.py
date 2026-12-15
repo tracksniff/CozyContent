@@ -9,6 +9,7 @@ meta tag so the page is never indexed by search engines (spec).
 import hmac
 import json
 import logging
+import re
 
 from django.conf import settings
 from django.db.models import F
@@ -24,8 +25,17 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
 from .models import Business, OutreachQueue, WebsitePreview
+from .services.instantly_service import remove_lead_from_subsequence_on_opt_out
 
 logger = logging.getLogger(__name__)
+
+_BOT_UA_RE = re.compile(
+    r"(bot|crawler|spider|slurp|facebookexternalhit|whatsapp|slackbot|linkedinbot|"
+    r"twitterbot|discordbot|applebot|curl|wget|python-requests|httpx|go-http-client|"
+    r"headless|lighthouse|pagespeed|safelinks|mimecast|barracuda|proofpoint|urlscan|"
+    r"virustotal|prerender)",
+    re.I,
+)
 
 OPT_OUT_WEBHOOK_EVENTS = {
     "lead_unsubscribed",
@@ -48,10 +58,26 @@ a{color:#0b6bcb}</style></head><body><div><h1>This preview has expired</h1>
 <p><a href="https://cosycontent.com">Visit Cosy Content →</a></p></div></body></html>"""
 
 
+def _is_real_prospect_view(request) -> bool:
+    """Ignore staff previews, link prefetchers, and automated scanners."""
+    user = getattr(request, "user", None)
+    if user is not None and user.is_authenticated and user.is_staff:
+        return False
+    if (
+        request.headers.get("Sec-Purpose", "").lower() == "prefetch"
+        or request.headers.get("Purpose", "").lower() == "prefetch"
+    ):
+        return False
+    ua = request.headers.get("User-Agent", "")
+    if ua and _BOT_UA_RE.search(ua):
+        return False
+    return True
+
+
 @require_GET
 def preview_detail(request, slug):
     try:
-        preview = WebsitePreview.objects.get(slug=slug)
+        preview = WebsitePreview.objects.select_related("business").get(slug=slug)
     except WebsitePreview.DoesNotExist:
         resp = HttpResponseNotFound(_EXPIRED_HTML)
         resp["X-Robots-Tag"] = "noindex, nofollow"
@@ -64,6 +90,21 @@ def preview_detail(request, slug):
 
     # Count the view without racing (atomic F() update, skips auto_now).
     WebsitePreview.objects.filter(pk=preview.pk).update(view_count=F("view_count") + 1)
+
+    if _is_real_prospect_view(request):
+        if preview.first_viewed_at is None:
+            WebsitePreview.objects.filter(
+                pk=preview.pk,
+                first_viewed_at__isnull=True,
+            ).update(first_viewed_at=timezone.now())
+        biz = preview.business
+        if biz.instantly_added_at and not biz.do_not_contact and not biz.preview_viewed_at:
+            from .tasks import handle_preview_viewed
+
+            try:
+                handle_preview_viewed.delay(preview.pk)
+            except Exception:  # noqa: BLE001 — never fail the prospect's preview load
+                logger.exception("Failed to enqueue handle_preview_viewed for preview %s", preview.pk)
 
     resp = HttpResponse(preview.rendered_html)
     resp["X-Robots-Tag"] = "noindex, nofollow, noarchive"
@@ -165,6 +206,7 @@ def instantly_webhook(request):
             continue
 
         matched = Business.objects.filter(email__iexact=email)
+        matched_ids = list(matched.values_list("pk", flat=True))
         count = matched.update(
             do_not_contact=True,
             do_not_contact_reason=event_type[:100],
@@ -175,13 +217,17 @@ def instantly_webhook(request):
 
         if count:
             OutreachQueue.objects.filter(
-                business__in=matched,
+                business_id__in=matched_ids,
                 status=OutreachQueue.STATUS_QUEUED,
             ).update(
                 status=OutreachQueue.STATUS_SKIPPED,
                 reason=f"Instantly webhook: {event_type}"[:255],
                 updated_at=now,
             )
+            event_lead_id = str(event.get("lead_id") or event.get("id") or "").strip()
+            for biz in Business.objects.filter(pk__in=matched_ids):
+                if biz.preview_viewed_at or event.get("subsequence_id"):
+                    remove_lead_from_subsequence_on_opt_out(biz, lead_id=event_lead_id)
             logger.info(
                 "Marked %d business(es) for %s as do_not_contact (%s)",
                 count, email, event_type,

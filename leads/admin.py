@@ -75,6 +75,7 @@ class BusinessAdmin(admin.ModelAdmin):
         "is_outdated",
         "do_not_contact",
         "instantly_added_at",
+        "preview_viewed_at",
         "rating",
         "reviews",
         "last_audited_at",
@@ -91,10 +92,11 @@ class BusinessAdmin(admin.ModelAdmin):
         OutdatedScoreFilter,
         ContactInfoFilter,
     )
-    search_fields = ("name", "phone", "email", "website", "address")
+    search_fields = ("name", "first_name", "phone", "email", "website", "address", "audit_issue")
     readonly_fields = (
         "created_at", "updated_at", "google_id", "last_audited_at",
-        "instantly_added_at", "do_not_contact_at",
+        "instantly_added_at", "instantly_lead_id", "instantly_campaign_id",
+        "preview_viewed_at", "do_not_contact_at",
     )
     ordering = ("-updated_at",)
     actions = [
@@ -279,6 +281,7 @@ class OutreachQueueAdmin(admin.ModelAdmin):
         urls = super().get_urls()
         custom_urls = [
             path("process-queue/", self.admin_site.admin_view(self.process_queue_view), name="process-queue"),
+            path("check-unadded/", self.admin_site.admin_view(self.check_unadded_view), name="check-unadded"),
         ]
         return custom_urls + urls
 
@@ -286,6 +289,12 @@ class OutreachQueueAdmin(admin.ModelAdmin):
         from .tasks import process_outreach_queue
         process_outreach_queue.delay()
         self.message_user(request, "Outreach queue processing task has been triggered.", messages.SUCCESS)
+        return redirect("admin:leads_outreachqueue_changelist")
+
+    def check_unadded_view(self, request):
+        from .tasks import check_unadded_emails
+        check_unadded_emails.delay()
+        self.message_user(request, "Un-added email check & queueing task has been triggered.", messages.SUCCESS)
         return redirect("admin:leads_outreachqueue_changelist")
 
 
@@ -300,13 +309,14 @@ class WebsitePreviewAdmin(admin.ModelAdmin):
         "color_source",
         "is_claimed",
         "view_count",
+        "first_viewed_at",
         "expires_at",
     )
     list_filter = ("template_key", "is_claimed", "color_source")
     search_fields = ("business_name", "slug", "town", "business__name")
     readonly_fields = (
-        "created_at", "updated_at", "view_count", "preview_link",
-        "color_swatch", "rendered_html",
+        "created_at", "updated_at", "view_count", "first_viewed_at",
+        "preview_link", "color_swatch", "rendered_html",
     )
     autocomplete_fields = ("business",)
     ordering = ("-created_at",)

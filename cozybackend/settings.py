@@ -238,6 +238,16 @@ OUTREACH_STALE_SENDING_MINUTES = int(os.getenv('OUTREACH_STALE_SENDING_MINUTES',
 OUTREACH_PREVIEW_EXTEND_DAYS = int(os.getenv('OUTREACH_PREVIEW_EXTEND_DAYS', '30'))
 # Shared secret header/query token to authenticate Instantly webhook requests.
 INSTANTLY_WEBHOOK_SECRET = os.getenv('INSTANTLY_WEBHOOK_SECRET', '')
+# Default Instantly campaign / subsequence routing for the 4-step /leads/ email flow.
+INSTANTLY_CAMPAIGN_ID = os.getenv('INSTANTLY_CAMPAIGN_ID', '')
+INSTANTLY_NO_WEBSITE_CAMPAIGN_ID = os.getenv('INSTANTLY_NO_WEBSITE_CAMPAIGN_ID', '')
+INSTANTLY_VIEWED_SUBSEQUENCE_ID = os.getenv('INSTANTLY_VIEWED_SUBSEQUENCE_ID', '')
+INSTANTLY_VIEWED_CAMPAIGN_ID = os.getenv('INSTANTLY_VIEWED_CAMPAIGN_ID', '')
+# PECR-compliant registered company address appended to all outreach emails.
+COSY_REGISTERED_ADDRESS = os.getenv(
+    'COSY_REGISTERED_ADDRESS',
+    '62 Wilsden Avenue, Luton, Bedfordshire, LU1 5HP',
+)
 
 # --- Website previews (Stage 2) ---
 PREVIEW_BACKFILL_BATCH = int(os.getenv('PREVIEW_BACKFILL_BATCH', '100'))

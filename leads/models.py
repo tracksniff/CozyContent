@@ -31,6 +31,7 @@ class Business(models.Model):
     ]
 
     name = models.CharField(max_length=255)
+    first_name = models.CharField(max_length=100, blank=True, default="")
     category = models.CharField(max_length=100, choices=CATEGORY_CHOICES)
     location = models.CharField(max_length=100)
 
@@ -71,10 +72,14 @@ class Business(models.Model):
     is_outdated = models.BooleanField(default=False)
     outdated_score = models.IntegerField(null=True, blank=True)
     outdated_priority = models.CharField(max_length=20, null=True, blank=True) # high, medium, none
+    audit_issue = models.CharField(max_length=255, blank=True, default="")
     audit_notes = models.TextField(blank=True, default="")
 
     # --- Outreach / compliance tracking ---
     instantly_added_at = models.DateTimeField(null=True, blank=True)
+    instantly_lead_id = models.CharField(max_length=100, blank=True, default="")
+    instantly_campaign_id = models.CharField(max_length=100, blank=True, default="")
+    preview_viewed_at = models.DateTimeField(null=True, blank=True)
     do_not_contact = models.BooleanField(default=False)
     do_not_contact_reason = models.CharField(max_length=100, blank=True, default="")
     do_not_contact_at = models.DateTimeField(null=True, blank=True)
@@ -184,6 +189,7 @@ class WebsitePreview(models.Model):
 
     is_claimed = models.BooleanField(default=False)
     view_count = models.IntegerField(default=0)
+    first_viewed_at = models.DateTimeField(null=True, blank=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

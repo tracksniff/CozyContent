@@ -501,6 +501,7 @@ class InstantlyAdminViewsTests(TestCase):
             "/admin/leads/outreachqueue/",
             "/admin/leads/websitepreview/",
             "/admin/leads/instantly/",
+            "/admin/leads/instantly/email-flow/",
             "/admin/leads/instantly/campaigns/",
             "/admin/leads/instantly/campaigns/camp-test-1/",
             "/admin/leads/instantly/leads/",
@@ -608,3 +609,471 @@ class SecurityHardeningTests(TestCase):
             HTTP_X_WEBHOOK_SECRET="top-secret",
         )
         self.assertEqual(resp.status_code, 400)
+
+
+class EmailFlowSequenceTests(TestCase):
+    def test_4_step_sequence_copy_timing_word_count_pecr_and_single_link(self):
+        from .services.email_flow_service import (
+            build_outreach_sequence,
+            build_viewed_subsequence_sequences,
+            default_campaign_options,
+            get_email_steps,
+        )
+
+        steps = get_email_steps(
+            segment="website",
+            registered_address="62 Wilsden Avenue, Luton, LU1 5HP",
+        )
+        self.assertEqual([s.day for s in steps], [1, 3, 7, 12])
+        self.assertEqual([s.delay_days for s in steps], [0, 2, 4, 5])
+        self.assertEqual(
+            steps[0].subjects,
+            ("{{business_name}} website preview", "Quick idea for {{business_name}}"),
+        )
+        self.assertEqual(steps[1].subjects, ("Re: {{business_name}} website preview",))
+        self.assertEqual(steps[2].subjects, ("What you'd get with the new site",))
+        self.assertEqual(steps[3].subjects, ("Should I close this off?",))
+
+        # Keep Email 1 under ~90 words (excluding footer)
+        self.assertLess(steps[0].core_word_count, 90)
+
+        for step in steps:
+            self.assertIn("Sam Waihenya, Cosy Content Limited, 62 Wilsden Avenue, Luton, LU1 5HP", step.full_text)
+            self.assertIn('Not relevant? Reply "no" and I won\'t contact you again.', step.full_text)
+            # Single link only: only {{preview_url}}, no http(s) links or <a> tags
+            self.assertEqual(step.full_text.count("{{preview_url}}"), 1)
+            self.assertNotIn("http://", step.full_text)
+            self.assertNotIn("https://", step.full_text)
+
+        seq = build_outreach_sequence(segment="website")
+        self.assertEqual(len(seq[0]["steps"]), 4)
+        for inst_step in seq[0]["steps"]:
+            for variant in inst_step["variants"]:
+                self.assertNotIn("<a ", variant["body"].lower())
+
+        viewed_seq = build_viewed_subsequence_sequences()
+        self.assertEqual(len(viewed_seq[0]["steps"]), 2)
+        self.assertEqual(viewed_seq[0]["steps"][0]["variants"][0]["subject"], "What you'd get with the new site")
+        self.assertEqual(viewed_seq[0]["steps"][1]["variants"][0]["subject"], "Should I close this off?")
+
+        opts = default_campaign_options()
+        self.assertTrue(opts["stop_on_reply"])
+        self.assertFalse(opts["open_tracking"])
+        self.assertFalse(opts["link_tracking"])
+        self.assertTrue(opts["text_only"])
+        self.assertTrue(opts["first_email_text_only"])
+
+    @patch.dict("os.environ", {"INSTANTLY_API_KEY": "test-key"})
+    @patch("leads.services.instantly.client.requests.request")
+    def test_deploy_outreach_campaign_creates_campaign_vars_and_subsequence(self, mock_req):
+        from .services.email_flow_service import deploy_outreach_campaign
+
+        camp_resp = MagicMock(status_code=200, text='{"id": "camp-new"}')
+        camp_resp.json.return_value = {"id": "camp-new", "name": "Trade Flow"}
+        vars_resp = MagicMock(status_code=200, text='{"ok": true}')
+        vars_resp.json.return_value = {"ok": True}
+        sub_resp = MagicMock(status_code=200, text='{"id": "sub-viewed"}')
+        sub_resp.json.return_value = {"id": "sub-viewed", "name": "Preview Viewed"}
+
+        mock_req.side_effect = [camp_resp, vars_resp, sub_resp]
+
+        res = deploy_outreach_campaign("Trade Flow", email_list=["sam@cosycontent.com"])
+        self.assertEqual(res["campaign"]["id"], "camp-new")
+        self.assertEqual(res["viewed_subsequence"]["id"], "sub-viewed")
+
+        camp_payload = mock_req.call_args_list[0].kwargs["json"]
+        self.assertTrue(camp_payload["stop_on_reply"])
+        self.assertFalse(camp_payload["open_tracking"])
+        self.assertFalse(camp_payload["link_tracking"])
+        self.assertTrue(camp_payload["text_only"])
+        self.assertEqual(len(camp_payload["sequences"][0]["steps"]), 4)
+
+
+class LeadMergeTagsAndIssueTests(TestCase):
+    def test_detect_primary_issue_and_merge_variables(self):
+        from .services.instantly_service import build_lead_merge_variables
+        from .services.scoring_service import detect_primary_issue
+
+        self.assertEqual(
+            detect_primary_issue(url="http://acme.co.uk", html="<html></html>", mobile_pagespeed=40),
+            "isn't secure (no HTTPS)",
+        )
+        self.assertEqual(
+            detect_primary_issue(url="https://acme.co.uk", html="<html><body>Hi</body></html>", mobile_pagespeed=32),
+            "doesn't load properly on a phone",
+        )
+        self.assertEqual(
+            detect_primary_issue(
+                url="https://acme.co.uk",
+                html='<html><head><meta name="viewport" content="width=device-width"></head><body><h1>Plumbing</h1></body></html>',
+                mobile_pagespeed=88,
+                mobile_seo=55,
+                trade="plumber",
+                town="Luton",
+            ),
+            "doesn't show up on Google for plumber searches in Luton",
+        )
+        self.assertEqual(
+            detect_primary_issue(has_website=False, business_name="No Site Roofing"),
+            "I couldn't find a website for No Site Roofing",
+        )
+
+        biz = _make_business(
+            name="Dave's Plumbing",
+            first_name="Dave",
+            category="plumbing",
+            location="Luton",
+            website="http://davesplumbing.co.uk",
+            audit_issue="isn't secure (no HTTPS)",
+        )
+        variables = build_lead_merge_variables(biz, "https://preview.cosycontent.com/daves-plumbing-luton")
+        self.assertEqual(variables["first_name"], "Dave")
+        self.assertEqual(variables["business_name"], "Dave's Plumbing")
+        self.assertEqual(variables["trade"], "plumber")
+        self.assertEqual(variables["town"], "Luton")
+        self.assertEqual(variables["preview_url"], "https://preview.cosycontent.com/daves-plumbing-luton")
+        self.assertEqual(variables["issue"], "isn't secure (no HTTPS)")
+
+    @patch.dict(
+        "os.environ",
+        {
+            "INSTANTLY_API_KEY": "k",
+            "INSTANTLY_CAMPAIGN_ID": "camp-web",
+            "INSTANTLY_NO_WEBSITE_CAMPAIGN_ID": "camp-noweb",
+        },
+    )
+    @patch("leads.services.instantly_service.requests.post")
+    def test_no_website_lead_routes_and_captures_instantly_ids(self, mock_post):
+        biz = _make_business(
+            name="No Web Locksmiths",
+            category="locksmiths",
+            location="Bedford",
+            email="keys@noweblock.co.uk",
+            website=None,
+            has_website=False,
+            pagespeed_mobile_performance=None,
+        )
+        _make_preview(biz, days_remaining=25)
+
+        resp = MagicMock(status_code=200)
+        resp.json.return_value = {
+            "leads_uploaded": 1,
+            "created_leads": [{"id": "lead-uuid-77", "email": biz.email, "index": 0}],
+        }
+        mock_post.return_value = resp
+
+        res = add_lead_to_campaign(biz)
+        self.assertEqual(res.status, "uploaded")
+
+        biz.refresh_from_db()
+        self.assertEqual(biz.instantly_lead_id, "lead-uuid-77")
+        self.assertEqual(biz.instantly_campaign_id, "camp-noweb")
+
+        payload = mock_post.call_args.kwargs["json"]
+        self.assertEqual(payload["campaign_id"], "camp-noweb")
+        lead_vars = payload["leads"][0]["custom_variables"]
+        self.assertEqual(lead_vars["first_name"], "there")
+        self.assertEqual(lead_vars["trade"], "locksmith")
+        self.assertEqual(lead_vars["issue"], "I couldn't find a website for No Web Locksmiths")
+
+
+class StopOnViewAndWebhookTests(TestCase):
+    @patch("leads.tasks.handle_preview_viewed.delay")
+    def test_preview_detail_triggers_stop_on_view_only_for_real_prospect(self, mock_delay):
+        biz = _make_business(instantly_added_at=timezone.now())
+        preview = _make_preview(biz)
+        client = Client()
+
+        # Bot UA is ignored
+        bot_resp = client.get(f"/{preview.slug}/", HTTP_USER_AGENT="Mozilla/5.0 (compatible; Googlebot/2.1)")
+        self.assertEqual(bot_resp.status_code, 200)
+        mock_delay.assert_not_called()
+
+        # Prefetch header is ignored
+        pref_resp = client.get(f"/{preview.slug}/", HTTP_USER_AGENT="Mozilla/5.0", HTTP_SEC_PURPOSE="prefetch")
+        self.assertEqual(pref_resp.status_code, 200)
+        mock_delay.assert_not_called()
+
+        # Real browser triggers handle_preview_viewed and sets first_viewed_at
+        real_resp = client.get(f"/{preview.slug}/", HTTP_USER_AGENT="Mozilla/5.0 (iPhone; CPU iPhone OS 17_0)")
+        self.assertEqual(real_resp.status_code, 200)
+        mock_delay.assert_called_once_with(preview.pk)
+        preview.refresh_from_db()
+        self.assertIsNotNone(preview.first_viewed_at)
+
+    @patch.dict("os.environ", {"INSTANTLY_API_KEY": "k", "INSTANTLY_VIEWED_SUBSEQUENCE_ID": "sub-e3"})
+    @patch("leads.services.instantly_service.instantly_leads_api.move_lead_subsequence")
+    def test_handle_preview_viewed_moves_to_email3_subsequence_idempotently(self, mock_move):
+        from .tasks import handle_preview_viewed
+
+        biz = _make_business(
+            instantly_added_at=timezone.now(),
+            instantly_lead_id="lead-123",
+            instantly_campaign_id="camp-1",
+        )
+        preview = _make_preview(biz)
+
+        res1 = handle_preview_viewed(preview.pk)
+        self.assertEqual(res1["status"], "moved_subsequence")
+        mock_move.assert_called_once_with(id="lead-123", subsequence_id="sub-e3")
+
+        biz.refresh_from_db()
+        self.assertIsNotNone(biz.preview_viewed_at)
+
+        # Second call is a no-op
+        res2 = handle_preview_viewed(preview.pk)
+        self.assertEqual(res2["status"], "skipped")
+        self.assertEqual(res2["reason"], "already_handled")
+        self.assertEqual(mock_move.call_count, 1)
+
+    @patch.dict("os.environ", {"INSTANTLY_API_KEY": "k", "INSTANTLY_VIEWED_SUBSEQUENCE_ID": "sub-e3"})
+    @patch("leads.services.instantly_service.instantly_leads_api.move_lead_subsequence")
+    def test_handle_preview_viewed_skips_replied_prospect(self, mock_move):
+        from .tasks import handle_preview_viewed
+
+        biz = _make_business(
+            instantly_added_at=timezone.now(),
+            instantly_lead_id="lead-456",
+            do_not_contact=True,
+            do_not_contact_reason="reply_received",
+        )
+        preview = _make_preview(biz)
+
+        res = handle_preview_viewed(preview.pk)
+        self.assertEqual(res["status"], "skipped")
+        self.assertEqual(res["reason"], "do_not_contact")
+        mock_move.assert_not_called()
+
+    @override_settings(INSTANTLY_WEBHOOK_SECRET="top-secret", DEBUG=False)
+    @patch.dict("os.environ", {"INSTANTLY_API_KEY": "k"})
+    @patch("leads.services.instantly_service.instantly_leads_api.remove_lead_subsequence")
+    def test_reply_webhook_removes_lead_from_viewed_subsequence(self, mock_remove):
+        biz = _make_business(
+            email="sam@roofing.co.uk",
+            instantly_added_at=timezone.now(),
+            instantly_lead_id="lead-789",
+            preview_viewed_at=timezone.now(),
+        )
+        client = Client()
+        resp = client.post(
+            "/webhooks/instantly/",
+            data=json.dumps({"event_type": "reply_received", "lead_email": "sam@roofing.co.uk"}),
+            content_type="application/json",
+            HTTP_X_WEBHOOK_SECRET="top-secret",
+        )
+        self.assertEqual(resp.status_code, 200)
+        biz.refresh_from_db()
+        self.assertTrue(biz.do_not_contact)
+        mock_remove.assert_called_once_with(id="lead-789")
+
+    @patch.dict("os.environ", {"INSTANTLY_API_KEY": "test-key"})
+    @patch("leads.services.instantly.client.requests.request")
+    def test_admin_deploy_email_flow_endpoint(self, mock_req):
+        from django.contrib.auth import get_user_model
+
+        User = get_user_model()
+        staff = User.objects.create_user(
+            email="flowadmin@cosycontent.com",
+            password="strong-test-password-123",
+            is_staff=True,
+            is_superuser=True,
+        )
+        client = Client()
+        client.force_login(staff)
+
+        camp_resp = MagicMock(status_code=200, text='{"id": "c-flow"}')
+        camp_resp.json.return_value = {"id": "c-flow"}
+        vars_resp = MagicMock(status_code=200, text='{"ok": true}')
+        vars_resp.json.return_value = {"ok": True}
+        sub_resp = MagicMock(status_code=200, text='{"id": "s-flow"}')
+        sub_resp.json.return_value = {"id": "s-flow"}
+        mock_req.side_effect = [camp_resp, vars_resp, sub_resp]
+
+        resp = client.post(
+            "/admin/leads/instantly/api/deploy-email-flow/",
+            data=json.dumps({"mode": "create", "name": "UK Plumbers", "segment": "website"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        payload = resp.json()
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["data"]["campaign"]["id"], "c-flow")
+        self.assertEqual(payload["data"]["viewed_subsequence"]["id"], "s-flow")
+
+
+class DailyCheckUnaddedEmailsAndOutreachTests(TestCase):
+    @patch("leads.tasks.generate_preview_for_business.delay")
+    def test_check_unadded_emails_queues_eligible_and_categorizes_ineligible(self, mock_gen_preview):
+        from .tasks import check_unadded_emails
+
+        # 1. Outdated with email, no preview yet -> queued + preview triggered
+        biz_outdated = _make_business(
+            name="Outdated Heating",
+            email="hello@outdatedheat.co.uk",
+            is_outdated=True,
+        )
+        # 2. No website with email, already has preview -> queued without re-triggering preview
+        biz_noweb = _make_business(
+            name="No Web Electric",
+            category="electricians",
+            email="spark@nowebelec.co.uk",
+            has_website=False,
+            website=None,
+            is_outdated=False,
+            pagespeed_mobile_performance=None,
+        )
+        _make_preview(biz_noweb)
+        # 3. HTML failed with email -> queued + preview triggered
+        biz_html_fail = _make_business(
+            name="Broken Site Roofing",
+            category="roofing",
+            email="boss@brokenroof.co.uk",
+            audit_status=Business.AUDIT_HTML_FAILED,
+            is_outdated=False,
+            pagespeed_mobile_performance=None,
+        )
+        # 4. Modern site -> pending_audit_or_modern_site
+        _make_business(
+            name="Modern Cleaners",
+            category="cleaners",
+            email="clean@modern.co.uk",
+            audit_status=Business.AUDIT_SCORED,
+            is_outdated=False,
+            pagespeed_mobile_performance=95,
+        )
+        # 5. Do not contact -> skipped_do_not_contact
+        _make_business(
+            name="DNC Plumbers",
+            email="stop@dnc.co.uk",
+            do_not_contact=True,
+        )
+        # 6. Invalid role email -> skipped_invalid_email
+        _make_business(
+            name="Role Email Biz",
+            email="noreply@role.co.uk",
+        )
+        # 7. Already failed in OutreachQueue -> skipped_previous_queue
+        biz_prev_fail = _make_business(
+            name="Prev Failed",
+            email="prev@failed.co.uk",
+        )
+        OutreachQueue.objects.create(business=biz_prev_fail, status=OutreachQueue.STATUS_FAILED)
+
+        stats = check_unadded_emails(sync_instantly=False, enqueue_eligible=True)
+        self.assertEqual(stats["unadded_total"], 7)
+        self.assertEqual(stats["eligible_unadded"], 4)
+        self.assertEqual(stats["newly_queued"], 3)
+        self.assertEqual(stats["previews_queued"], 2)
+        self.assertEqual(stats["skipped_do_not_contact"], 1)
+        self.assertEqual(stats["skipped_invalid_email"], 1)
+        self.assertEqual(stats["skipped_previous_queue"], 1)
+        self.assertEqual(stats["pending_audit_or_modern_site"], 1)
+
+        self.assertEqual(
+            set(OutreachQueue.objects.filter(status=OutreachQueue.STATUS_QUEUED).values_list("business_id", flat=True)),
+            {biz_outdated.pk, biz_noweb.pk, biz_html_fail.pk},
+        )
+        self.assertEqual(mock_gen_preview.call_count, 2)
+
+        # Running again is idempotent (already_queued == 3, newly_queued == 0)
+        stats2 = check_unadded_emails(sync_instantly=False, enqueue_eligible=True)
+        self.assertEqual(stats2["newly_queued"], 0)
+        self.assertEqual(stats2["already_queued"], 3)
+
+    @patch.dict("os.environ", {"INSTANTLY_API_KEY": "k", "INSTANTLY_CAMPAIGN_ID": "camp-main"})
+    @patch("leads.tasks.instantly_leads_api.list_leads")
+    def test_check_unadded_emails_reconciles_leads_already_in_instantly(self, mock_list_leads):
+        from .tasks import check_unadded_emails
+
+        biz_in_instantly = _make_business(
+            name="Already Imported",
+            email="owner@imported.co.uk",
+            instantly_added_at=None,
+        )
+        q = OutreachQueue.objects.create(
+            business=biz_in_instantly,
+            status=OutreachQueue.STATUS_QUEUED,
+            scheduled_at=timezone.now(),
+        )
+        mock_list_leads.return_value = {
+            "items": [{"id": "inst-uuid-9", "email": "owner@imported.co.uk"}],
+            "next_starting_after": None,
+        }
+
+        stats = check_unadded_emails(sync_instantly=True, enqueue_eligible=True)
+        self.assertEqual(stats["already_in_instantly_synced"], 1)
+        self.assertEqual(stats["newly_queued"], 0)
+
+        biz_in_instantly.refresh_from_db()
+        q.refresh_from_db()
+        self.assertIsNotNone(biz_in_instantly.instantly_added_at)
+        self.assertEqual(biz_in_instantly.instantly_lead_id, "inst-uuid-9")
+        self.assertEqual(biz_in_instantly.instantly_campaign_id, "camp-main")
+        self.assertEqual(q.status, OutreachQueue.STATUS_SENT)
+
+    @override_settings(OUTREACH_ENABLED=True, OUTREACH_DAILY_LIMIT=50)
+    @patch.dict("os.environ", {"INSTANTLY_API_KEY": "k", "INSTANTLY_CAMPAIGN_ID": "camp-main"})
+    @patch("leads.services.instantly_service.requests.post")
+    @patch("leads.tasks.instantly_leads_api.list_leads")
+    def test_daily_check_then_process_outreach_pushes_leads(self, mock_list_leads, mock_post):
+        from .tasks import check_unadded_emails
+
+        mock_list_leads.return_value = {"items": [], "next_starting_after": None}
+        biz = _make_business(name="Daily Ready", email="ready@dailyplumb.co.uk")
+        _make_preview(biz, days_remaining=25)
+
+        post_resp = MagicMock(status_code=200)
+        post_resp.json.return_value = {
+            "leads_uploaded": 1,
+            "created_leads": [{"id": "lead-daily-1", "email": biz.email, "index": 0}],
+        }
+        mock_post.return_value = post_resp
+
+        check_stats = check_unadded_emails(sync_instantly=True, enqueue_eligible=True)
+        self.assertEqual(check_stats["newly_queued"], 1)
+
+        outreach_stats = process_outreach_queue()
+        self.assertEqual(outreach_stats["sent"], 1)
+        biz.refresh_from_db()
+        self.assertIsNotNone(biz.instantly_added_at)
+        self.assertEqual(biz.instantly_lead_id, "lead-daily-1")
+
+    @patch("leads.tasks.generate_preview_for_business.delay")
+    def test_generate_missing_previews_includes_no_website_with_email(self, mock_delay):
+        from .tasks import generate_missing_previews
+
+        biz_noweb = _make_business(
+            name="No Web With Email",
+            email="info@noweb.co.uk",
+            has_website=False,
+            website=None,
+            is_outdated=False,
+        )
+        _make_business(
+            name="No Web No Email",
+            email=None,
+            has_website=False,
+            website=None,
+            is_outdated=False,
+        )
+
+        res = generate_missing_previews()
+        self.assertEqual(res["queued"], 1)
+        mock_delay.assert_called_once_with(biz_noweb.pk)
+
+    @patch("leads.tasks.check_unadded_emails.delay")
+    def test_admin_check_unadded_endpoint_triggers_task(self, mock_delay):
+        from django.contrib.auth import get_user_model
+
+        User = get_user_model()
+        staff = User.objects.create_user(
+            email="queueadmin@cosycontent.com",
+            password="strong-test-password-123",
+            is_staff=True,
+            is_superuser=True,
+        )
+        client = Client()
+        client.force_login(staff)
+        resp = client.get("/admin/leads/outreachqueue/check-unadded/")
+        self.assertEqual(resp.status_code, 302)
+        mock_delay.assert_called_once()

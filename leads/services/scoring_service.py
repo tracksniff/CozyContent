@@ -4,6 +4,8 @@ from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
 
+from .. import preview_content
+
 logger = logging.getLogger(__name__)
 
 _SPA_ROOT_IDS = {"root", "app", "__next", "___gatsby"}
@@ -132,3 +134,82 @@ def calculate_outdated_score(url: str, html: str, mobile_pagespeed: int | None) 
         priority = "none"
 
     return score, priority
+
+
+def _seo_issue_phrase(trade: str, town: str) -> str:
+    if trade and town:
+        return f"doesn't show up on Google for {trade} searches in {town}"
+    return "doesn't show up well on Google searches"
+
+
+def detect_primary_issue(
+    *,
+    url: str = "",
+    html: str = "",
+    mobile_pagespeed: int | None = None,
+    mobile_seo: int | None = None,
+    trade: str = "",
+    town: str = "",
+    business_name: str = "",
+    has_website: bool = True,
+    html_check_passed: bool | None = True,
+) -> str:
+    """Return a concise, natural observation for the email ``{{issue}}`` merge tag."""
+    if not has_website or not url:
+        name = (business_name or "your business").strip()
+        return f"I couldn't find a website for {name}"
+
+    if html_check_passed is False:
+        return "isn't loading properly right now"
+
+    if url.strip().lower().startswith("http://"):
+        return "isn't secure (no HTTPS)"
+
+    has_viewport = True
+    has_seo_gap = False
+    if html:
+        soup = BeautifulSoup(html, "html.parser")
+        has_viewport = bool(soup.find("meta", attrs={"name": "viewport"}))
+        text_content = soup.get_text(separator=" ", strip=True)
+        words = text_content.split()
+        js_shell = is_js_rendered_shell(html, soup, len(words))
+        meta_desc = soup.find("meta", attrs={"name": "description"})
+        missing_meta = not meta_desc or not meta_desc.get("content")
+        missing_h1 = not soup.find("h1")
+        missing_schema = not soup.find("script", type="application/ld+json")
+        has_seo_gap = missing_meta or (not js_shell and (missing_h1 or missing_schema))
+
+    if not has_viewport or (mobile_pagespeed is not None and mobile_pagespeed < 50):
+        return "doesn't load properly on a phone"
+
+    if (mobile_seo is not None and mobile_seo < 70) or has_seo_gap:
+        return _seo_issue_phrase(trade, town)
+
+    if mobile_pagespeed is not None and mobile_pagespeed < 75:
+        return "doesn't load properly on a phone"
+
+    return _seo_issue_phrase(trade, town)
+
+
+def derive_issue_for_business(business) -> str:
+    """Resolve the ``{{issue}}`` string for a Business, computing a fallback if unstored."""
+    if not business.has_website or not business.website:
+        return f"I couldn't find a website for {business.name}"
+
+    stored = (getattr(business, "audit_issue", "") or "").strip()
+    if stored:
+        return stored
+
+    trade = preview_content.trade_noun(getattr(business, "category", ""))
+    town = (getattr(business, "location", "") or "").strip()
+    return detect_primary_issue(
+        url=business.website or "",
+        html="",
+        mobile_pagespeed=business.pagespeed_mobile_performance,
+        mobile_seo=business.pagespeed_mobile_seo,
+        trade=trade,
+        town=town,
+        business_name=business.name,
+        has_website=bool(business.has_website and business.website),
+        html_check_passed=business.html_check_passed,
+    )

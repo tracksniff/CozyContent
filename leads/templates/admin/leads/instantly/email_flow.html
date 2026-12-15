@@ -1,0 +1,256 @@
+{% extends "admin/leads/instantly/_base.html" %}
+
+{% block instantly_content %}
+<div class="ih-grid-kpi">
+  <div class="ih-kpi">
+    <div class="ih-kpi-label">Outreach Master Switch</div>
+    <div class="ih-kpi-val">
+      {% if flow_config.outreach_enabled %}
+        <span class="ih-badge ih-badge-green">ENABLED</span>
+      {% else %}
+        <span class="ih-badge ih-badge-amber">PAUSED (False)</span>
+      {% endif %}
+    </div>
+    <div class="ih-kpi-sub">Controlled via <code>OUTREACH_ENABLED</code></div>
+  </div>
+  <div class="ih-kpi">
+    <div class="ih-kpi-label">Main Campaign</div>
+    <div class="ih-kpi-val" style="font-size:14px;word-break:break-all;">
+      {{ flow_config.campaign_id|default:"Not set" }}
+    </div>
+    <div class="ih-kpi-sub"><code>INSTANTLY_CAMPAIGN_ID</code></div>
+  </div>
+  <div class="ih-kpi">
+    <div class="ih-kpi-label">Stop-on-View Target</div>
+    <div class="ih-kpi-val" style="font-size:14px;word-break:break-all;">
+      {% if flow_config.viewed_subsequence_id %}
+        Subseq: {{ flow_config.viewed_subsequence_id }}
+      {% elif flow_config.viewed_campaign_id %}
+        Camp: {{ flow_config.viewed_campaign_id }}
+      {% else %}
+        Not set
+      {% endif %}
+    </div>
+    <div class="ih-kpi-sub">Skips Email 2 &rarr; Email 3 on real preview view</div>
+  </div>
+  <div class="ih-kpi">
+    <div class="ih-kpi-label">Webhook &amp; PECR</div>
+    <div class="ih-kpi-val">
+      {% if flow_config.webhook_secret_set %}
+        <span class="ih-badge ih-badge-green">Secret Set</span>
+      {% else %}
+        <span class="ih-badge ih-badge-amber">No Secret</span>
+      {% endif %}
+    </div>
+    <div class="ih-kpi-sub">{{ flow_config.registered_address }}</div>
+  </div>
+</div>
+
+<div class="ih-grid-2">
+  <div class="ih-card">
+    <div class="ih-card-header">
+      <h3 class="ih-card-title">🚀 Deploy 4-Step Flow to Instantly</h3>
+    </div>
+    <form onsubmit="return deployFlow(event, 'create')">
+      <div class="ih-form-grid">
+        <div class="ih-field">
+          <label>Campaign Name</label>
+          <input class="ih-input" id="ef-name" value="Cosy Content — Local Trade Previews ({% if segment == 'no_website' %}No Website{% else %}Website Audit{% endif %})">
+        </div>
+        <div class="ih-field">
+          <label>Segment</label>
+          <select class="ih-select" id="ef-segment">
+            <option value="website" {% if segment == "website" %}selected{% endif %}>Has Website (uses &#123;&#123;issue&#125;&#125;)</option>
+            <option value="no_website" {% if segment == "no_website" %}selected{% endif %}>No Website</option>
+            <option value="unified" {% if segment == "unified" %}selected{% endif %}>Unified (uses &#123;&#123;opening_line&#125;&#125;)</option>
+          </select>
+        </div>
+        <div class="ih-field">
+          <label>Daily Limit</label>
+          <input class="ih-input" id="ef-daily-limit" type="number" value="50">
+        </div>
+      </div>
+
+      {% if accounts_items %}
+      <div class="ih-field">
+        <label>Sending Accounts (leave unchecked to attach later)</label>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;">
+          {% for acc in accounts_items %}
+          <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;">
+            <input type="checkbox" class="ef-account-cb" value="{{ acc.email }}"> {{ acc.email }}
+          </label>
+          {% endfor %}
+        </div>
+      </div>
+      {% endif %}
+
+      <div class="ih-field">
+        <label style="display:inline-flex;align-items:center;gap:6px;">
+          <input type="checkbox" id="ef-create-subseq" checked>
+          Also create "Preview Viewed &mdash; Skip to Email 3" subsequence (Steps 3 &amp; 4)
+        </label>
+      </div>
+
+      <p style="font-size:12px;color:var(--body-quiet-color);margin:0 0 12px;">
+        Automatically configures <code>stop_on_reply=true</code>, <code>text_only=true</code>,
+        <code>open_tracking=false</code>, <code>link_tracking=false</code>, A/B subjects on Email 1, and UK 09:00&ndash;17:00 Mon&ndash;Fri schedule.
+      </p>
+
+      <button type="submit" class="ih-btn ih-btn-primary" id="ef-create-btn">Create Campaign + Subsequence</button>
+    </form>
+  </div>
+
+  <div class="ih-card">
+    <div class="ih-card-header">
+      <h3 class="ih-card-title">🔄 Sync Existing Campaign</h3>
+    </div>
+    <div class="ih-field">
+      <label>Target Campaign</label>
+      <select class="ih-select" id="ef-existing-campaign">
+        <option value="">-- Select campaign --</option>
+        {% for c in campaigns_items %}
+        <option value="{{ c.id }}" {% if c.id == flow_config.campaign_id %}selected{% endif %}>{{ c.name }} ({{ c.id }})</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+      <button type="button" class="ih-btn ih-btn-primary" onclick="deployExisting('apply', this)">Apply 4-Step Sequence &amp; Rules</button>
+      <button type="button" class="ih-btn ih-btn-ghost" onclick="deployExisting('create_subsequence', this)">Create Viewed Subsequence (Steps 3&ndash;4)</button>
+    </div>
+
+    <hr style="border:none;border-top:1px solid var(--hairline-color);margin:16px 0;">
+
+    <div class="ih-card-header" style="margin-bottom:10px;padding-bottom:6px;">
+      <h4 class="ih-card-title" style="font-size:14px;">🏷️ Pipeline Merge Tags Passed</h4>
+    </div>
+    <div class="ih-table-wrap">
+      <table class="ih-table">
+        <thead><tr><th>Tag</th><th>Sample Value</th></tr></thead>
+        <tbody>
+          {% for key, val in sample_vars.items %}
+          <tr>
+            <td class="ih-mono">{% templatetag openvariable %}{{ key }}{% templatetag closevariable %}</td>
+            <td>{{ val }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<div class="ih-card">
+  <div class="ih-card-header">
+    <div>
+      <h3 class="ih-card-title">📬 4-Step Sequence Preview</h3>
+      <div style="font-size:12px;color:var(--body-quiet-color);margin-top:2px;">
+        Single link only (<code>{% verbatim %}{{preview_url}}{% endverbatim %}</code>) &middot; Plain-text &middot; Replies stop sequence &middot; Preview view skips Email 2
+      </div>
+    </div>
+    <form method="get" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+      <select class="ih-select" name="segment" style="width:auto;" onchange="this.form.submit()">
+        <option value="website" {% if segment == "website" %}selected{% endif %}>Segment: Has Website</option>
+        <option value="no_website" {% if segment == "no_website" %}selected{% endif %}>Segment: No Website</option>
+        <option value="unified" {% if segment == "unified" %}selected{% endif %}>Segment: Unified</option>
+      </select>
+      <select class="ih-select" name="business_id" style="width:auto;max-width:260px;" onchange="this.form.submit()">
+        <option value="">Sample Business</option>
+        {% for b in recent_businesses %}
+        <option value="{{ b.pk }}" {% if sample_business and b.pk == sample_business.pk %}selected{% endif %}>{{ b.name }} ({{ b.location }})</option>
+        {% endfor %}
+      </select>
+    </form>
+  </div>
+
+  <div class="ih-grid-2">
+    {% for step in rendered_steps %}
+    <div class="ih-card" style="margin-bottom:0;background:var(--darkened-bg);">
+      <div class="ih-card-header">
+        <div>
+          <span class="ih-badge ih-badge-indigo">Email {{ step.step_number }} &middot; Day {{ step.day }}</span>
+          <strong style="margin-left:6px;">{{ step.purpose }}</strong>
+        </div>
+        <span class="ih-badge {% if step.step_number == 1 and step.word_count <= 90 %}ih-badge-green{% endif %}">
+          {{ step.word_count }} words (excl. footer)
+        </span>
+      </div>
+
+      <div style="margin-bottom:10px;">
+        {% for subj in step.rendered_subjects %}
+        <div style="font-size:13px;margin-bottom:3px;">
+          <strong>Subject{% if step.rendered_subjects|length > 1 %} {{ forloop.counter }}{% endif %}:</strong>
+          {{ subj }}
+        </div>
+        {% endfor %}
+      </div>
+
+      <pre style="white-space:pre-wrap;font-family:inherit;font-size:13px;line-height:1.55;margin:0;padding:12px;background:var(--body-bg);border:1px solid var(--hairline-color);border-radius:8px;">{{ step.rendered_body }}</pre>
+    </div>
+    {% endfor %}
+  </div>
+</div>
+{% endblock %}
+
+{% block instantly_scripts %}
+<script>
+  async function callDeployEndpoint(payload, btn) {
+    const prev = btn ? btn.textContent : "";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Deploying...";
+    }
+    try {
+      const resp = await fetch("/admin/leads/instantly/api/deploy-email-flow/", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRFToken": ihGetCsrfToken(),
+        },
+        body: JSON.stringify(payload),
+      });
+      const json = await resp.json();
+      if (!resp.ok || !json.ok) {
+        ihToast(json.error || ("Deploy failed (" + resp.status + ")"), false);
+        ihShowResponse("deploy-email-flow (ERROR)", json);
+        return null;
+      }
+      ihToast("Email flow deployed to Instantly!", true);
+      ihShowResponse("deploy-email-flow (" + json.mode + ")", json.data);
+      return json.data;
+    } catch (err) {
+      ihToast("Network error: " + err.message, false);
+      return null;
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = prev;
+      }
+    }
+  }
+
+  async function deployFlow(e, mode) {
+    e.preventDefault();
+    const btn = document.getElementById("ef-create-btn");
+    const emailList = Array.from(document.querySelectorAll(".ef-account-cb:checked")).map(el => el.value);
+    await callDeployEndpoint({
+      mode,
+      name: document.getElementById("ef-name").value.trim(),
+      segment: document.getElementById("ef-segment").value,
+      daily_limit: parseInt(document.getElementById("ef-daily-limit").value || "50", 10),
+      email_list: emailList,
+      create_viewed_subsequence: document.getElementById("ef-create-subseq").checked,
+    }, btn);
+    return false;
+  }
+
+  async function deployExisting(mode, btn) {
+    const campaignId = document.getElementById("ef-existing-campaign").value;
+    if (!campaignId) return ihToast("Select a campaign first", false);
+    await callDeployEndpoint({
+      mode,
+      campaign_id: campaignId,
+      segment: document.getElementById("ef-segment").value,
+    }, btn);
+  }
+</script>
+{% endblock %}
