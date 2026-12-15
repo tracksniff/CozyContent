@@ -8,13 +8,24 @@ import os
 from collections import defaultdict
 from typing import Any
 
+from django.conf import settings
 from django.contrib import admin
+from django.db.models import Q
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import render
 from django.urls import path
 from django.views.decorators.http import require_POST
 
 from .models import Business, OutreachQueue, WebsitePreview
+from .services.email_flow_service import (
+    MERGE_TAGS,
+    apply_sequence_to_campaign,
+    deploy_outreach_campaign,
+    deploy_viewed_subsequence,
+    get_email_steps,
+    get_registered_address,
+    render_merge_tags,
+)
 from .services.instantly import (
     OPERATIONS,
     InstantlyAPIError,
@@ -29,7 +40,7 @@ from .services.instantly import (
     leads as instantly_leads_api,
     workspaces,
 )
-from .services.instantly_service import add_leads_to_campaign
+from .services.instantly_service import add_leads_to_campaign, build_lead_merge_variables
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +51,7 @@ def _instantly_nav_items(active: str) -> list[dict[str, str]]:
     """Shared navigation tabs for every Instantly admin page."""
     return [
         {"slug": "dashboard", "label": "Overview", "url": "/admin/leads/instantly/", "icon": "⚡"},
+        {"slug": "email_flow", "label": "Email Flow", "url": "/admin/leads/instantly/email-flow/", "icon": "📬"},
         {"slug": "campaigns", "label": "Campaigns", "url": "/admin/leads/instantly/campaigns/", "icon": "📣"},
         {"slug": "leads", "label": "Leads", "url": "/admin/leads/instantly/leads/", "icon": "👥"},
         {"slug": "lead_lists", "label": "Lead Lists", "url": "/admin/leads/instantly/lead-lists/", "icon": "📋"},
@@ -88,11 +100,25 @@ def _safe_call(fn, *args, **kwargs) -> tuple[Any, str | None]:
 
 def _local_lead_stats() -> dict[str, int]:
     """Summarize local Django leads pipeline counts for the admin hub."""
+    unadded_qs = (
+        Business.objects
+        .filter(do_not_contact=False, instantly_added_at__isnull=True, email__isnull=False)
+        .exclude(email="")
+    )
+    unadded_eligible = unadded_qs.filter(
+        Q(is_outdated=True)
+        | Q(has_website=False)
+        | Q(website__isnull=True)
+        | Q(website="")
+        | Q(audit_status=Business.AUDIT_HTML_FAILED)
+    ).count()
     return {
         "businesses_total": Business.objects.count(),
         "businesses_outdated": Business.objects.filter(is_outdated=True).count(),
         "businesses_with_email": Business.objects.filter(email__isnull=False).exclude(email="").count(),
         "businesses_uploaded": Business.objects.filter(instantly_added_at__isnull=False).count(),
+        "businesses_unadded_email": unadded_qs.count(),
+        "businesses_unadded_eligible": unadded_eligible,
         "queue_queued": OutreachQueue.objects.filter(status=OutreachQueue.STATUS_QUEUED).count(),
         "queue_sent": OutreachQueue.objects.filter(status=OutreachQueue.STATUS_SENT).count(),
         "previews_total": WebsitePreview.objects.count(),
@@ -549,10 +575,166 @@ def instantly_push_businesses_view(request: HttpRequest) -> JsonResponse:
     return JsonResponse({"ok": True, "results": serialized})
 
 
+def instantly_email_flow_view(request: HttpRequest) -> HttpResponse:
+    """Preview and deploy the 4-step /leads/ email flow & stop-on-view subsequence."""
+    ctx = _base_context(request, "4-Step Outreach Email Flow", "email_flow")
+    segment = request.GET.get("segment", "website").strip()
+    if segment not in ("website", "no_website", "unified"):
+        segment = "website"
+
+    biz_id = request.GET.get("business_id", "").strip()
+    sample_biz = None
+    if biz_id.isdigit():
+        sample_biz = Business.objects.filter(pk=int(biz_id)).first()
+    if sample_biz is None:
+        if segment == "no_website":
+            sample_biz = Business.objects.filter(has_website=False).order_by("-updated_at").first()
+        else:
+            sample_biz = (
+                Business.objects.filter(is_outdated=True).order_by("-updated_at").first()
+                or Business.objects.order_by("-updated_at").first()
+            )
+
+    if sample_biz is not None:
+        preview = sample_biz.previews.defer("rendered_html").order_by("-created_at").first()
+        preview_url = (
+            preview.public_url
+            if preview
+            else f"{getattr(settings, 'PREVIEW_BASE_URL', 'https://preview.cosycontent.com').rstrip('/')}/sample-preview"
+        )
+        sample_vars = build_lead_merge_variables(sample_biz, preview_url)
+    else:
+        sample_vars = {
+            "first_name": "Dave",
+            "business_name": "Luton Plumbing & Heating",
+            "trade": "plumber",
+            "town": "Luton",
+            "preview_url": "https://preview.cosycontent.com/luton-plumbing-heating-luton",
+            "issue": (
+                "I couldn't find a website for Luton Plumbing & Heating"
+                if segment == "no_website"
+                else "doesn't load properly on a phone"
+            ),
+            "opening_line": (
+                "I was looking at plumbers in Luton and I couldn't find a website for Luton Plumbing & Heating."
+                if segment == "no_website"
+                else "I was looking at plumbers in Luton and noticed Luton Plumbing & Heating's website doesn't load properly on a phone."
+            ),
+        }
+
+    steps = get_email_steps(segment=segment)  # type: ignore[arg-type]
+    rendered_steps = []
+    for step in steps:
+        rendered_subjects = [render_merge_tags(s, sample_vars) for s in step.subjects]
+        rendered_body = render_merge_tags(step.full_text, sample_vars)
+        rendered_steps.append(
+            {
+                "step_number": step.step_number,
+                "day": step.day,
+                "delay_days": step.delay_days,
+                "purpose": step.purpose,
+                "raw_subjects": step.subjects,
+                "rendered_subjects": rendered_subjects,
+                "raw_body": step.full_text,
+                "rendered_body": rendered_body,
+                "word_count": len(render_merge_tags(step.body_core, sample_vars).split()),
+            }
+        )
+
+    camp_data, camp_err = _safe_call(campaigns.list_campaigns, limit=100)
+    acct_data, _ = _safe_call(accounts.list_accounts, limit=100)
+    recent_businesses = list(Business.objects.order_by("-is_outdated", "-updated_at")[:30])
+
+    flow_config = {
+        "outreach_enabled": bool(getattr(settings, "OUTREACH_ENABLED", False)),
+        "campaign_id": (os.getenv("INSTANTLY_CAMPAIGN_ID") or getattr(settings, "INSTANTLY_CAMPAIGN_ID", "") or "").strip(),
+        "no_website_campaign_id": (os.getenv("INSTANTLY_NO_WEBSITE_CAMPAIGN_ID") or getattr(settings, "INSTANTLY_NO_WEBSITE_CAMPAIGN_ID", "") or "").strip(),
+        "viewed_subsequence_id": (os.getenv("INSTANTLY_VIEWED_SUBSEQUENCE_ID") or getattr(settings, "INSTANTLY_VIEWED_SUBSEQUENCE_ID", "") or "").strip(),
+        "viewed_campaign_id": (os.getenv("INSTANTLY_VIEWED_CAMPAIGN_ID") or getattr(settings, "INSTANTLY_VIEWED_CAMPAIGN_ID", "") or "").strip(),
+        "webhook_secret_set": bool(getattr(settings, "INSTANTLY_WEBHOOK_SECRET", "")),
+        "registered_address": get_registered_address(),
+    }
+
+    ctx.update(
+        {
+            "segment": segment,
+            "merge_tags": MERGE_TAGS,
+            "sample_vars": sample_vars,
+            "sample_business": sample_biz,
+            "recent_businesses": recent_businesses,
+            "rendered_steps": rendered_steps,
+            "flow_config": flow_config,
+            "campaigns_items": (camp_data or {}).get("items", []) if isinstance(camp_data, dict) else [],
+            "accounts_items": (acct_data or {}).get("items", []) if isinstance(acct_data, dict) else [],
+            "api_error": camp_err,
+        }
+    )
+    return render(request, "admin/leads/instantly/email_flow.html", ctx)
+
+
+@require_POST
+def instantly_deploy_email_flow_view(request: HttpRequest) -> JsonResponse:
+    """Create or update an Instantly campaign / stop-on-view subsequence with the 4-step flow."""
+    try:
+        body = json.loads(request.body.decode("utf-8") or "{}")
+    except (UnicodeDecodeError, ValueError):
+        return JsonResponse({"ok": False, "error": "Invalid JSON body"}, status=400)
+
+    mode = (body.get("mode") or "create").strip()
+    segment = (body.get("segment") or "website").strip()
+    if segment not in ("website", "no_website", "unified"):
+        segment = "website"
+
+    try:
+        if mode == "create":
+            name = (body.get("name") or "").strip() or f"Cosy Content 4-Step ({segment})"
+            email_list = body.get("email_list") or None
+            daily_limit = body.get("daily_limit")
+            create_subseq = bool(body.get("create_viewed_subsequence", True))
+            data = deploy_outreach_campaign(
+                name,
+                segment=segment,  # type: ignore[arg-type]
+                email_list=email_list,
+                daily_limit=int(daily_limit) if daily_limit else None,
+                create_viewed_subsequence=create_subseq,
+            )
+            return JsonResponse({"ok": True, "mode": mode, "data": data})
+
+        campaign_id = (body.get("campaign_id") or "").strip()
+        if not campaign_id:
+            return JsonResponse({"ok": False, "error": "Missing campaign_id"}, status=400)
+
+        if mode == "apply":
+            data = apply_sequence_to_campaign(campaign_id, segment=segment)  # type: ignore[arg-type]
+            return JsonResponse({"ok": True, "mode": mode, "data": data})
+
+        if mode == "create_subsequence":
+            sub_name = (body.get("name") or "").strip() or "Preview Viewed — Skip to Email 3"
+            data = deploy_viewed_subsequence(
+                campaign_id,
+                name=sub_name,
+                segment=segment,  # type: ignore[arg-type]
+            )
+            return JsonResponse({"ok": True, "mode": mode, "data": data})
+
+        return JsonResponse({"ok": False, "error": f"Unknown mode: {mode}"}, status=400)
+    except InstantlyConfigError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+    except InstantlyAPIError as exc:
+        return JsonResponse(
+            {"ok": False, "error": exc.message, "status_code": exc.status_code, "details": exc.payload},
+            status=exc.status_code or 502,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Email flow deployment failed")
+        return JsonResponse({"ok": False, "error": str(exc)}, status=500)
+
+
 def get_instantly_admin_urls() -> list:
     """Return URL patterns mounted under ``/admin/leads/instantly/``."""
     return [
         path("leads/instantly/", admin.site.admin_view(instantly_dashboard_view), name="instantly-dashboard"),
+        path("leads/instantly/email-flow/", admin.site.admin_view(instantly_email_flow_view), name="instantly-email-flow"),
         path("leads/instantly/campaigns/", admin.site.admin_view(instantly_campaigns_view), name="instantly-campaigns"),
         path("leads/instantly/campaigns/<str:campaign_id>/", admin.site.admin_view(instantly_campaign_detail_view), name="instantly-campaign-detail"),
         path("leads/instantly/leads/", admin.site.admin_view(instantly_leads_view), name="instantly-leads"),
@@ -568,6 +750,7 @@ def get_instantly_admin_urls() -> list:
         path("leads/instantly/explorer/", admin.site.admin_view(instantly_explorer_view), name="instantly-explorer"),
         path("leads/instantly/api/execute/", admin.site.admin_view(instantly_api_execute_view), name="instantly-api-execute"),
         path("leads/instantly/api/push-businesses/", admin.site.admin_view(instantly_push_businesses_view), name="instantly-push-businesses"),
+        path("leads/instantly/api/deploy-email-flow/", admin.site.admin_view(instantly_deploy_email_flow_view), name="instantly-deploy-email-flow"),
     ]
 
 

@@ -2,6 +2,7 @@ import logging
 import os
 import re
 import time
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Iterable, Literal
@@ -10,7 +11,10 @@ import requests
 from django.conf import settings
 from django.utils import timezone
 
+from .. import preview_content
+from .instantly import InstantlyAPIError, InstantlyConfigError, leads as instantly_leads_api
 from .preview_service import build_preview
+from .scoring_service import derive_issue_for_business
 
 logger = logging.getLogger(__name__)
 
@@ -135,19 +139,48 @@ def _post_with_retry(payload: dict, headers: dict) -> requests.Response | None:
     return None
 
 
-def _build_lead_dict(business, email: str, preview_url: str) -> dict:
+def build_lead_merge_variables(business, preview_url: str) -> dict[str, str]:
+    """Build all pipeline merge tags expected by the 4-step email flow."""
     category_name = dict(business.CATEGORY_CHOICES).get(business.category, "business").lower()
-    mobile_perf = str(int(business.pagespeed_mobile_performance))
+    trade = preview_content.trade_noun(business.category)
+    town = (business.location or "").strip() or "your area"
+    first_name = (getattr(business, "first_name", "") or "").strip() or "there"
+    issue = derive_issue_for_business(business)
+    has_site = bool(business.has_website and business.website)
+    opening_line = (
+        f"I was looking at {trade}s in {town} and noticed {business.name}'s website {issue}."
+        if has_site
+        else f"I was looking at {trade}s in {town} and {issue}."
+    )
+    mobile_perf = (
+        str(int(business.pagespeed_mobile_performance))
+        if business.pagespeed_mobile_performance is not None
+        else ""
+    )
+    return {
+        "first_name": first_name,
+        "business_name": business.name,
+        "trade": trade,
+        "town": town,
+        "preview_url": preview_url,
+        "issue": issue,
+        "opening_line": opening_line,
+        "has_website": "true" if has_site else "false",
+        # Legacy fields preserved for any existing campaigns/templates
+        "category": category_name,
+        "mobile_performance": mobile_perf,
+        "location": business.location or "",
+    }
+
+
+def _build_lead_dict(business, email: str, preview_url: str) -> dict:
+    variables = build_lead_merge_variables(business, preview_url)
     return {
         "email": email,
+        "first_name": variables["first_name"],
         "company_name": business.name,
         "website": business.website or "",
-        "custom_variables": {
-            "category": category_name,
-            "mobile_performance": mobile_perf,
-            "preview_url": preview_url,
-            "location": business.location or "",
-        },
+        "custom_variables": variables,
     }
 
 
@@ -212,17 +245,18 @@ def _upload_chunk(chunk_items: list[tuple], headers: dict, campaign_id: str) -> 
     uploaded_count = int(data.get("leads_uploaded", 0) or 0)
     created_leads = data.get("created_leads")
 
-    created_indices: set[int] = set()
-    created_emails: set[str] = set()
+    created_indices: dict[int, str] = {}
+    created_emails: dict[str, str] = {}
     if isinstance(created_leads, list):
         for entry in created_leads:
             if isinstance(entry, dict):
+                lead_id = str(entry.get("id") or "").strip()
                 if isinstance(entry.get("index"), int):
-                    created_indices.add(entry["index"])
+                    created_indices[entry["index"]] = lead_id
                 if entry.get("email"):
-                    created_emails.add(str(entry["email"]).strip().lower())
+                    created_emails[str(entry["email"]).strip().lower()] = lead_id
     elif uploaded_count == len(chunk_items) and uploaded_count > 0:
-        created_indices = set(range(len(chunk_items)))
+        created_indices = {i: "" for i in range(len(chunk_items))}
 
     results: dict[int, LeadUploadResult] = {}
     unresolved: list[tuple] = []
@@ -230,7 +264,8 @@ def _upload_chunk(chunk_items: list[tuple], headers: dict, campaign_id: str) -> 
     for idx, item in enumerate(chunk_items):
         biz, email, preview, _ = item
         if idx in created_indices or email in created_emails:
-            _mark_business_uploaded(biz, preview)
+            lead_id = created_indices.get(idx) or created_emails.get(email) or ""
+            _mark_business_uploaded(biz, preview, lead_id=lead_id, campaign_id=campaign_id)
             results[biz.pk] = LeadUploadResult("uploaded", "uploaded to Instantly")
         else:
             unresolved.append(item)
@@ -242,7 +277,7 @@ def _upload_chunk(chunk_items: list[tuple], headers: dict, campaign_id: str) -> 
     if bucket is not None:
         for biz, email, preview, _ in unresolved:
             if bucket == "duplicate":
-                _mark_business_uploaded(biz, preview)
+                _mark_business_uploaded(biz, preview, campaign_id=campaign_id)
                 results[biz.pk] = LeadUploadResult("duplicate", f"already in Instantly: {data}")
             elif bucket == "blocklisted":
                 results[biz.pk] = LeadUploadResult("blocklisted", f"blocklisted in Instantly: {data}")
@@ -264,18 +299,54 @@ def _upload_chunk(chunk_items: list[tuple], headers: dict, campaign_id: str) -> 
     elif int(data.get("invalid_email_count", 0) or 0) > 0 or int(data.get("incomplete_count", 0) or 0) > 0:
         results[biz.pk] = LeadUploadResult("invalid", f"rejected by Instantly: {data}")
     elif int(data.get("duplicated_leads", 0) or 0) > 0 or int(data.get("skipped_count", 0) or 0) > 0:
-        _mark_business_uploaded(biz, preview)
+        _mark_business_uploaded(biz, preview, campaign_id=campaign_id)
         results[biz.pk] = LeadUploadResult("duplicate", f"already in Instantly: {data}")
     else:
         results[biz.pk] = LeadUploadResult("retry", f"unexpected Instantly response: {data}")
     return results
 
 
-def _mark_business_uploaded(business, preview) -> None:
+def _mark_business_uploaded(
+    business,
+    preview,
+    *,
+    lead_id: str = "",
+    campaign_id: str = "",
+) -> None:
+    update_fields: list[str] = []
     if not business.instantly_added_at:
         business.instantly_added_at = timezone.now()
-        business.save(update_fields=["instantly_added_at", "updated_at"])
+        update_fields.append("instantly_added_at")
+    if lead_id and not getattr(business, "instantly_lead_id", ""):
+        business.instantly_lead_id = lead_id[:100]
+        update_fields.append("instantly_lead_id")
+    if campaign_id and not getattr(business, "instantly_campaign_id", ""):
+        business.instantly_campaign_id = campaign_id[:100]
+        update_fields.append("instantly_campaign_id")
+    if update_fields:
+        update_fields.append("updated_at")
+        business.save(update_fields=update_fields)
     _extend_preview_expiry(preview)
+
+
+def _resolve_target_campaign(business, explicit_campaign_id: str | None) -> str:
+    if explicit_campaign_id:
+        return explicit_campaign_id
+    default_campaign = (
+        os.getenv("INSTANTLY_CAMPAIGN_ID")
+        or getattr(settings, "INSTANTLY_CAMPAIGN_ID", "")
+        or ""
+    ).strip()
+    has_site = bool(business.has_website and business.website)
+    if not has_site:
+        no_site_campaign = (
+            os.getenv("INSTANTLY_NO_WEBSITE_CAMPAIGN_ID")
+            or getattr(settings, "INSTANTLY_NO_WEBSITE_CAMPAIGN_ID", "")
+            or ""
+        ).strip()
+        if no_site_campaign:
+            return no_site_campaign
+    return default_campaign
 
 
 def add_leads_to_campaign(
@@ -293,21 +364,23 @@ def add_leads_to_campaign(
         return {}
 
     instantly_api_key = os.getenv("INSTANTLY_API_KEY") or getattr(settings, "INSTANTLY_API_KEY", None)
-    target_campaign_id = (
-        campaign_id
-        or os.getenv("INSTANTLY_CAMPAIGN_ID")
-        or getattr(settings, "INSTANTLY_CAMPAIGN_ID", None)
-    )
-    if not instantly_api_key or not target_campaign_id:
+    if not instantly_api_key:
         detail = "INSTANTLY_API_KEY or INSTANTLY_CAMPAIGN_ID not configured"
         logger.error(detail)
         return {biz.pk: LeadUploadResult("retry", detail) for biz in biz_list}
 
     results: dict[int, LeadUploadResult] = {}
-    ready: list[tuple] = []
+    ready_by_campaign: dict[str, list[tuple]] = defaultdict(list)
     seen_emails: set[str] = set()
 
     for business in biz_list:
+        target_campaign = _resolve_target_campaign(business, campaign_id)
+        if not target_campaign:
+            detail = "INSTANTLY_API_KEY or INSTANTLY_CAMPAIGN_ID not configured"
+            logger.error(detail)
+            results[business.pk] = LeadUploadResult("retry", detail)
+            continue
+
         if business.do_not_contact:
             results[business.pk] = LeadUploadResult(
                 "blocklisted",
@@ -330,7 +403,8 @@ def add_leads_to_campaign(
             results[business.pk] = LeadUploadResult("duplicate", f"duplicate email in batch: {email}")
             continue
 
-        if business.pagespeed_mobile_performance is None:
+        has_site = bool(business.has_website and business.website)
+        if has_site and business.pagespeed_mobile_performance is None and business.audit_status != business.AUDIT_HTML_FAILED:
             results[business.pk] = LeadUploadResult("invalid", "missing mobile performance score")
             continue
 
@@ -344,9 +418,11 @@ def add_leads_to_campaign(
             preview_url = preview.public_url
 
         seen_emails.add(email)
-        ready.append((business, email, preview, _build_lead_dict(business, email, preview_url)))
+        ready_by_campaign[target_campaign].append(
+            (business, email, preview, _build_lead_dict(business, email, preview_url))
+        )
 
-    if not ready:
+    if not ready_by_campaign:
         return results
 
     headers = {
@@ -355,11 +431,131 @@ def add_leads_to_campaign(
         "Authorization": f"Bearer {instantly_api_key}",
     }
 
-    for start in range(0, len(ready), BULK_CHUNK_SIZE):
-        chunk = ready[start : start + BULK_CHUNK_SIZE]
-        results.update(_upload_chunk(chunk, headers, target_campaign_id))
+    for target_cid, ready in ready_by_campaign.items():
+        for start in range(0, len(ready), BULK_CHUNK_SIZE):
+            chunk = ready[start : start + BULK_CHUNK_SIZE]
+            results.update(_upload_chunk(chunk, headers, target_cid))
 
     return results
+
+
+def _resolve_instantly_lead_id(business) -> str:
+    """Return the stored Instantly lead UUID or look it up by email."""
+    lead_id = (getattr(business, "instantly_lead_id", "") or "").strip()
+    if lead_id:
+        return lead_id
+    email = _clean_email(business.email)
+    if not email:
+        return ""
+    source_campaign = (
+        getattr(business, "instantly_campaign_id", "")
+        or os.getenv("INSTANTLY_CAMPAIGN_ID")
+        or getattr(settings, "INSTANTLY_CAMPAIGN_ID", "")
+        or ""
+    ).strip() or None
+    data = instantly_leads_api.list_leads(campaign=source_campaign, search=email, limit=10)
+    items = data.get("items", []) if isinstance(data, dict) else []
+    for item in items:
+        if isinstance(item, dict) and (item.get("email") or "").strip().lower() == email:
+            found_id = str(item.get("id") or "").strip()
+            if found_id:
+                business.instantly_lead_id = found_id[:100]
+                business.save(update_fields=["instantly_lead_id", "updated_at"])
+                return found_id
+    return ""
+
+
+def advance_lead_on_preview_view(preview) -> dict:
+    """Stop-on-view: skip Email 2 and move an un-replied prospect to Email 3.
+
+    Uses ``INSTANTLY_VIEWED_SUBSEQUENCE_ID`` (preferred) or
+    ``INSTANTLY_VIEWED_CAMPAIGN_ID``. Idempotent via ``Business.preview_viewed_at``.
+    """
+    from ..models import Business
+
+    business = preview.business
+    if business.do_not_contact:
+        return {"status": "skipped", "reason": "do_not_contact"}
+    if not business.instantly_added_at:
+        return {"status": "skipped", "reason": "not_in_instantly"}
+
+    now = timezone.now()
+    claimed = Business.objects.filter(
+        pk=business.pk,
+        preview_viewed_at__isnull=True,
+        do_not_contact=False,
+    ).update(preview_viewed_at=now, updated_at=now)
+    if not claimed:
+        return {"status": "skipped", "reason": "already_handled"}
+
+    subsequence_id = (
+        os.getenv("INSTANTLY_VIEWED_SUBSEQUENCE_ID")
+        or getattr(settings, "INSTANTLY_VIEWED_SUBSEQUENCE_ID", "")
+        or ""
+    ).strip()
+    viewed_campaign_id = (
+        os.getenv("INSTANTLY_VIEWED_CAMPAIGN_ID")
+        or getattr(settings, "INSTANTLY_VIEWED_CAMPAIGN_ID", "")
+        or ""
+    ).strip()
+
+    if not subsequence_id and not viewed_campaign_id:
+        return {"status": "recorded", "reason": "no_viewed_target_configured"}
+
+    api_key = os.getenv("INSTANTLY_API_KEY") or getattr(settings, "INSTANTLY_API_KEY", None)
+    if not api_key:
+        Business.objects.filter(pk=business.pk, preview_viewed_at=now).update(preview_viewed_at=None)
+        return {"status": "retry", "reason": "INSTANTLY_API_KEY not configured"}
+
+    try:
+        lead_id = _resolve_instantly_lead_id(business)
+        if not lead_id:
+            return {"status": "skipped", "reason": "instantly_lead_id_not_found"}
+
+        if subsequence_id:
+            instantly_leads_api.move_lead_subsequence(id=lead_id, subsequence_id=subsequence_id)
+            return {
+                "status": "moved_subsequence",
+                "lead_id": lead_id,
+                "subsequence_id": subsequence_id,
+            }
+
+        source_campaign = (
+            getattr(business, "instantly_campaign_id", "")
+            or os.getenv("INSTANTLY_CAMPAIGN_ID")
+            or getattr(settings, "INSTANTLY_CAMPAIGN_ID", "")
+            or ""
+        ).strip() or None
+        instantly_leads_api.move_leads(
+            ids=[lead_id],
+            to_campaign_id=viewed_campaign_id,
+            campaign=source_campaign,
+        )
+        return {
+            "status": "moved_campaign",
+            "lead_id": lead_id,
+            "campaign_id": viewed_campaign_id,
+        }
+    except (InstantlyConfigError, InstantlyAPIError, requests.RequestException) as exc:
+        logger.warning("Stop-on-view transition failed for %s: %s", business.name, exc)
+        Business.objects.filter(pk=business.pk, preview_viewed_at=now).update(preview_viewed_at=None)
+        return {"status": "retry", "reason": str(exc)}
+
+
+def remove_lead_from_subsequence_on_opt_out(business, *, lead_id: str = "") -> bool:
+    """Best-effort removal of an opted-out/replied lead from any active subsequence."""
+    api_key = os.getenv("INSTANTLY_API_KEY") or getattr(settings, "INSTANTLY_API_KEY", None)
+    if not api_key:
+        return False
+    target_lead_id = (lead_id or getattr(business, "instantly_lead_id", "") or "").strip()
+    if not target_lead_id:
+        return False
+    try:
+        instantly_leads_api.remove_lead_subsequence(id=target_lead_id)
+        return True
+    except (InstantlyConfigError, InstantlyAPIError, requests.RequestException) as exc:
+        logger.info("remove_lead_subsequence skipped for %s: %s", target_lead_id, exc)
+        return False
 
 
 def add_lead_to_campaign(

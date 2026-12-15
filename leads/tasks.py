@@ -9,13 +9,20 @@ from django.db import IntegrityError, connection, transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from . import preview_content
 from .models import Business, OutreachQueue, WebsitePreview
 from .services.html_check_service import quick_check
-from .services.instantly_service import LeadUploadResult, add_leads_to_campaign
+from .services.instantly import InstantlyAPIError, InstantlyConfigError, leads as instantly_leads_api
+from .services.instantly_service import (
+    LeadUploadResult,
+    _clean_email,
+    add_leads_to_campaign,
+    advance_lead_on_preview_view,
+)
 from .services.outscraper_service import search
 from .services.pagespeed_service import score as pagespeed_score
 from .services.preview_service import build_preview
-from .services.scoring_service import calculate_outdated_score
+from .services.scoring_service import calculate_outdated_score, detect_primary_issue
 
 logger = logging.getLogger(__name__)
 
@@ -250,6 +257,7 @@ def _audit_one(business: Business, threshold: int, stats: dict) -> None:
     if not html.ok:
         business.audit_status = Business.AUDIT_HTML_FAILED
         business.audit_notes = html.reason
+        business.audit_issue = "isn't loading properly right now"
         business.is_outdated = False
         business.last_audited_at = now
         business.save()
@@ -288,6 +296,17 @@ def _audit_one(business: Business, threshold: int, stats: dict) -> None:
 
     business.outdated_score = score
     business.outdated_priority = priority
+    business.audit_issue = detect_primary_issue(
+        url=url,
+        html=html.html or "",
+        mobile_pagespeed=mobile.performance,
+        mobile_seo=mobile.seo,
+        trade=preview_content.trade_noun(business.category),
+        town=(business.location or "").strip(),
+        business_name=business.name,
+        has_website=True,
+        html_check_passed=True,
+    )
     business.is_outdated = priority in ("high", "medium")
     business.audit_status = Business.AUDIT_SCORED
     business.audit_notes = ""
@@ -531,16 +550,209 @@ def generate_preview_for_business(business_id: int) -> dict:
 
 @shared_task(name="leads.generate_missing_previews", soft_time_limit=120, time_limit=180)
 def generate_missing_previews(limit: int | None = None) -> dict:
-    """Backfill previews for outdated businesses that don't have one yet."""
+    """Backfill previews for outdated or no-website businesses that don't have one yet."""
     limit = limit or getattr(settings, "PREVIEW_BACKFILL_BATCH", 100)
     candidates = list(
-        Business.objects.filter(is_outdated=True, previews__isnull=True)[:limit]
+        Business.objects.filter(
+            Q(is_outdated=True)
+            | (Q(has_website=False, email__isnull=False) & ~Q(email="")),
+            previews__isnull=True,
+        )[:limit]
     )
     for business in candidates:
         generate_preview_for_business.delay(business.pk)
 
     logger.info("generate_missing_previews queued %d previews", len(candidates))
     return {"queued": len(candidates)}
+
+
+def _fetch_instantly_campaign_emails(campaign_ids: list[str], max_pages: int = 50) -> dict[str, tuple[str, str]]:
+    """Return ``{email_lower: (lead_id, campaign_id)}`` for leads already in Instantly."""
+    import os
+
+    api_key = os.getenv("INSTANTLY_API_KEY") or getattr(settings, "INSTANTLY_API_KEY", None)
+    if not api_key or not campaign_ids:
+        return {}
+
+    found: dict[str, tuple[str, str]] = {}
+    for cid in campaign_ids:
+        starting_after: str | None = None
+        for _ in range(max_pages):
+            data = instantly_leads_api.list_leads(
+                campaign=cid,
+                limit=100,
+                starting_after=starting_after,
+            )
+            items = data.get("items", []) if isinstance(data, dict) else []
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                email = (item.get("email") or "").strip().lower()
+                lead_id = str(item.get("id") or "").strip()
+                if email and email not in found:
+                    found[email] = (lead_id, cid)
+            next_cursor = data.get("next_starting_after") if isinstance(data, dict) else None
+            if not next_cursor or not items:
+                break
+            starting_after = str(next_cursor)
+    return found
+
+
+def _sync_existing_instantly_leads() -> int:
+    """Mark local un-added businesses that already exist in configured Instantly campaigns."""
+    import os
+
+    campaign_ids = []
+    for raw in (
+        os.getenv("INSTANTLY_CAMPAIGN_ID") or getattr(settings, "INSTANTLY_CAMPAIGN_ID", ""),
+        os.getenv("INSTANTLY_NO_WEBSITE_CAMPAIGN_ID") or getattr(settings, "INSTANTLY_NO_WEBSITE_CAMPAIGN_ID", ""),
+    ):
+        cid = (raw or "").strip()
+        if cid and cid not in campaign_ids:
+            campaign_ids.append(cid)
+
+    if not campaign_ids:
+        return 0
+
+    try:
+        instantly_emails = _fetch_instantly_campaign_emails(campaign_ids)
+    except (InstantlyConfigError, InstantlyAPIError, Exception) as exc:  # noqa: BLE001
+        logger.warning("Instantly lead sync skipped during unadded-email check: %s", exc)
+        return 0
+
+    if not instantly_emails:
+        return 0
+
+    now = timezone.now()
+    unadded = list(
+        Business.objects
+        .filter(instantly_added_at__isnull=True, email__isnull=False)
+        .exclude(email="")
+    )
+    synced_ids: list[int] = []
+    for biz in unadded:
+        match = instantly_emails.get((biz.email or "").strip().lower())
+        if not match:
+            continue
+        lead_id, cid = match
+        biz.instantly_added_at = now
+        update_fields = ["instantly_added_at", "updated_at"]
+        if lead_id and not biz.instantly_lead_id:
+            biz.instantly_lead_id = lead_id[:100]
+            update_fields.append("instantly_lead_id")
+        if cid and not biz.instantly_campaign_id:
+            biz.instantly_campaign_id = cid[:100]
+            update_fields.append("instantly_campaign_id")
+        biz.save(update_fields=update_fields)
+        synced_ids.append(biz.pk)
+
+    if synced_ids:
+        OutreachQueue.objects.filter(
+            business_id__in=synced_ids,
+            status=OutreachQueue.STATUS_QUEUED,
+        ).update(
+            status=OutreachQueue.STATUS_SENT,
+            sent_at=now,
+            last_error="Synced from existing Instantly campaign",
+            updated_at=now,
+        )
+    return len(synced_ids)
+
+
+def _outreach_eligibility_reason(business: Business) -> str | None:
+    """Return a queue reason if the business qualifies for an outreach campaign, else None."""
+    has_site = bool(business.has_website and business.website)
+    if not has_site:
+        return "no website"
+    if business.is_outdated:
+        score = business.outdated_score
+        priority = business.outdated_priority or "outdated"
+        return f"score {score} ({priority} priority)" if score is not None else "outdated website"
+    if business.audit_status == Business.AUDIT_HTML_FAILED:
+        return "website HTML check failed"
+    return None
+
+
+@shared_task(name="leads.check_unadded_emails", soft_time_limit=300, time_limit=360)
+def check_unadded_emails(
+    sync_instantly: bool = True,
+    enqueue_eligible: bool = True,
+) -> dict:
+    """Daily audit of businesses with emails that have not yet been added to Instantly.
+
+    1. Reconciles any un-added local emails that already exist in Instantly campaigns.
+    2. Inspects all remaining businesses with an email and ``instantly_added_at__isnull=True``.
+    3. Queues eligible leads (outdated, HTML-failed, or no-website) into ``OutreachQueue``
+       and triggers preview generation if missing.
+    """
+    synced = _sync_existing_instantly_leads() if sync_instantly else 0
+
+    with_email_qs = Business.objects.filter(email__isnull=False).exclude(email="")
+    unadded = list(
+        with_email_qs
+        .filter(instantly_added_at__isnull=True)
+        .prefetch_related("previews")
+        .order_by("-is_outdated", "id")
+    )
+
+    stats = {
+        "checked_with_email": with_email_qs.count(),
+        "already_in_instantly_synced": synced,
+        "unadded_total": len(unadded),
+        "eligible_unadded": 0,
+        "newly_queued": 0,
+        "previews_queued": 0,
+        "already_queued": 0,
+        "skipped_do_not_contact": 0,
+        "skipped_invalid_email": 0,
+        "skipped_previous_queue": 0,
+        "pending_audit_or_modern_site": 0,
+    }
+
+    if not unadded:
+        logger.info("check_unadded_emails finished: %s", stats)
+        return stats
+
+    existing_queue_statuses: dict[int, set[str]] = {}
+    for biz_id, status in OutreachQueue.objects.filter(
+        business_id__in=[b.pk for b in unadded]
+    ).values_list("business_id", "status"):
+        existing_queue_statuses.setdefault(biz_id, set()).add(status)
+
+    for business in unadded:
+        if business.do_not_contact:
+            stats["skipped_do_not_contact"] += 1
+            continue
+
+        if not _clean_email(business.email):
+            stats["skipped_invalid_email"] += 1
+            continue
+
+        reason = _outreach_eligibility_reason(business)
+        if not reason:
+            stats["pending_audit_or_modern_site"] += 1
+            continue
+
+        stats["eligible_unadded"] += 1
+        statuses = existing_queue_statuses.get(business.pk, set())
+
+        if OutreachQueue.STATUS_QUEUED in statuses or OutreachQueue.STATUS_SENDING in statuses:
+            stats["already_queued"] += 1
+            continue
+
+        if statuses & {OutreachQueue.STATUS_SENT, OutreachQueue.STATUS_FAILED, OutreachQueue.STATUS_SKIPPED}:
+            stats["skipped_previous_queue"] += 1
+            continue
+
+        if enqueue_eligible:
+            if not business.previews.all():
+                generate_preview_for_business.delay(business.pk)
+                stats["previews_queued"] += 1
+            if _enqueue_outreach(business, reason):
+                stats["newly_queued"] += 1
+
+    logger.info("check_unadded_emails finished: %s", stats)
+    return stats
 
 
 @shared_task(name="leads.expire_old_previews", soft_time_limit=120, time_limit=180)
@@ -552,3 +764,14 @@ def expire_old_previews() -> dict:
     stale.delete()
     logger.info("expire_old_previews removed %d expired previews", count)
     return {"deleted": count}
+
+
+@shared_task(name="leads.handle_preview_viewed", soft_time_limit=30, time_limit=45)
+def handle_preview_viewed(preview_id: int) -> dict:
+    """Stop-on-view handler: skip Email 2 and move prospect to Email 3 when un-replied."""
+    try:
+        preview = WebsitePreview.objects.select_related("business").get(pk=preview_id)
+    except WebsitePreview.DoesNotExist:
+        return {"status": "skipped", "reason": "preview_not_found"}
+
+    return advance_lead_on_preview_view(preview)
