@@ -54,7 +54,8 @@ def create_campaign(
                     "5": True,
                     "6": False,
                 },
-                "timezone": "Europe/London",
+                # Instantly API v2 rejects "Europe/London"; Europe/Isle_of_Man is the UK GMT/BST enum value.
+                "timezone": "Europe/Isle_of_Man",
             }
         ]
     }

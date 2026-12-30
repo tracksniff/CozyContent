@@ -844,6 +844,36 @@ class StopOnViewAndWebhookTests(TestCase):
         self.assertEqual(res["reason"], "do_not_contact")
         mock_move.assert_not_called()
 
+    @patch.dict(
+        "os.environ",
+        {
+            "INSTANTLY_API_KEY": "k",
+            "INSTANTLY_CAMPAIGN_ID": "camp-web",
+            "INSTANTLY_NO_WEBSITE_CAMPAIGN_ID": "camp-noweb",
+            "INSTANTLY_VIEWED_SUBSEQUENCE_ID": "sub-web",
+            "INSTANTLY_NO_WEBSITE_VIEWED_SUBSEQUENCE_ID": "sub-noweb",
+        },
+    )
+    @patch("leads.services.instantly_service.instantly_leads_api.move_lead_subsequence")
+    def test_handle_preview_viewed_routes_no_website_to_its_subsequence(self, mock_move):
+        from .tasks import handle_preview_viewed
+
+        biz = _make_business(
+            name="No Site Electric",
+            website=None,
+            has_website=False,
+            pagespeed_mobile_performance=None,
+            instantly_added_at=timezone.now(),
+            instantly_lead_id="lead-nw-1",
+            instantly_campaign_id="camp-noweb",
+        )
+        preview = _make_preview(biz)
+
+        res = handle_preview_viewed(preview.pk)
+        self.assertEqual(res["status"], "moved_subsequence")
+        self.assertEqual(res["subsequence_id"], "sub-noweb")
+        mock_move.assert_called_once_with(id="lead-nw-1", subsequence_id="sub-noweb")
+
     @override_settings(INSTANTLY_WEBHOOK_SECRET="top-secret", DEBUG=False)
     @patch.dict("os.environ", {"INSTANTLY_API_KEY": "k"})
     @patch("leads.services.instantly_service.instantly_leads_api.remove_lead_subsequence")
