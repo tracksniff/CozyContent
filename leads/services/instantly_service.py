@@ -488,11 +488,28 @@ def advance_lead_on_preview_view(preview) -> dict:
     if not claimed:
         return {"status": "skipped", "reason": "already_handled"}
 
-    subsequence_id = (
-        os.getenv("INSTANTLY_VIEWED_SUBSEQUENCE_ID")
-        or getattr(settings, "INSTANTLY_VIEWED_SUBSEQUENCE_ID", "")
+    no_site_campaign_id = (
+        os.getenv("INSTANTLY_NO_WEBSITE_CAMPAIGN_ID")
+        or getattr(settings, "INSTANTLY_NO_WEBSITE_CAMPAIGN_ID", "")
         or ""
     ).strip()
+    is_no_site = (
+        bool(no_site_campaign_id and getattr(business, "instantly_campaign_id", "") == no_site_campaign_id)
+        or not (business.has_website and business.website)
+    )
+    subsequence_id = ""
+    if is_no_site:
+        subsequence_id = (
+            os.getenv("INSTANTLY_NO_WEBSITE_VIEWED_SUBSEQUENCE_ID")
+            or getattr(settings, "INSTANTLY_NO_WEBSITE_VIEWED_SUBSEQUENCE_ID", "")
+            or ""
+        ).strip()
+    if not subsequence_id:
+        subsequence_id = (
+            os.getenv("INSTANTLY_VIEWED_SUBSEQUENCE_ID")
+            or getattr(settings, "INSTANTLY_VIEWED_SUBSEQUENCE_ID", "")
+            or ""
+        ).strip()
     viewed_campaign_id = (
         os.getenv("INSTANTLY_VIEWED_CAMPAIGN_ID")
         or getattr(settings, "INSTANTLY_VIEWED_CAMPAIGN_ID", "")

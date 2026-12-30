@@ -650,6 +650,7 @@ def instantly_email_flow_view(request: HttpRequest) -> HttpResponse:
         "campaign_id": (os.getenv("INSTANTLY_CAMPAIGN_ID") or getattr(settings, "INSTANTLY_CAMPAIGN_ID", "") or "").strip(),
         "no_website_campaign_id": (os.getenv("INSTANTLY_NO_WEBSITE_CAMPAIGN_ID") or getattr(settings, "INSTANTLY_NO_WEBSITE_CAMPAIGN_ID", "") or "").strip(),
         "viewed_subsequence_id": (os.getenv("INSTANTLY_VIEWED_SUBSEQUENCE_ID") or getattr(settings, "INSTANTLY_VIEWED_SUBSEQUENCE_ID", "") or "").strip(),
+        "no_website_viewed_subsequence_id": (os.getenv("INSTANTLY_NO_WEBSITE_VIEWED_SUBSEQUENCE_ID") or getattr(settings, "INSTANTLY_NO_WEBSITE_VIEWED_SUBSEQUENCE_ID", "") or "").strip(),
         "viewed_campaign_id": (os.getenv("INSTANTLY_VIEWED_CAMPAIGN_ID") or getattr(settings, "INSTANTLY_VIEWED_CAMPAIGN_ID", "") or "").strip(),
         "webhook_secret_set": bool(getattr(settings, "INSTANTLY_WEBHOOK_SECRET", "")),
         "registered_address": get_registered_address(),
