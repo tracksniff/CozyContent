@@ -105,10 +105,21 @@
 <!-- Push Local CozyContent Businesses -->
 <div class="ih-card">
   <div class="ih-card-header">
-    <h3 class="ih-card-title">🏢 Push Local CozyContent Businesses to Instantly</h3>
+    <div>
+      <h3 class="ih-card-title">
+        🏢 Push Local CozyContent Businesses to Instantly
+      </h3>
+      <div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:12px;">
+        <span class="ih-badge">Total with email: {{ local_total_count }}</span>
+        <span class="ih-badge ih-badge-amber">Ready: {{ local_ready_count }}</span>
+        <span class="ih-badge ih-badge-green">Added: {{ local_added_count }}</span>
+        <span style="color:var(--body-quiet-color);">Removed someone in Instantly? Click <strong>Sync with Instantly</strong> to flip them back to Ready.</span>
+      </div>
+    </div>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <button type="button" class="ih-btn ih-btn-ghost" id="sync-instantly-btn" onclick="syncLeadsWithInstantly(this)">🔄 Sync with Instantly</button>
       <select class="ih-select" id="push-campaign-id" style="width:auto;min-width:220px;">
-        <option value="">Default env INSTANTLY_CAMPAIGN_ID</option>
+        <option value="">Auto-route (Website / No Website)</option>
         {% for c in campaigns_items %}
         <option value="{{ c.id }}">{{ c.name }}</option>
         {% endfor %}
@@ -119,11 +130,48 @@
       <button type="button" class="ih-btn ih-btn-primary" onclick="pushSelectedBusinesses(this)">Push Selected Businesses</button>
     </div>
   </div>
-  <div class="ih-table-wrap" style="max-height:280px;overflow-y:auto;">
+
+  <form method="get" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-bottom:12px;">
+    {% if campaign_filter %}<input type="hidden" name="campaign" value="{{ campaign_filter }}">{% endif %}
+    {% if list_filter %}<input type="hidden" name="list_id" value="{{ list_filter }}">{% endif %}
+    {% if search %}<input type="hidden" name="search" value="{{ search }}">{% endif %}
+    <div class="ih-field" style="min-width:200px;margin-bottom:0;">
+      <label>Filter local businesses</label>
+      <input class="ih-input" name="local_search" value="{{ local_search }}" placeholder="Name, email, town, trade...">
+    </div>
+    <div class="ih-field" style="min-width:150px;margin-bottom:0;">
+      <label>Status</label>
+      <select class="ih-select" name="local_status">
+        <option value="" {% if not local_status %}selected{% endif %}>All with email</option>
+        <option value="ready" {% if local_status == "ready" %}selected{% endif %}>Ready (not added)</option>
+        <option value="added" {% if local_status == "added" %}selected{% endif %}>Added to Instantly</option>
+        <option value="outdated" {% if local_status == "outdated" %}selected{% endif %}>Outdated website</option>
+        <option value="no_website" {% if local_status == "no_website" %}selected{% endif %}>No website</option>
+      </select>
+    </div>
+    <div class="ih-field" style="min-width:120px;margin-bottom:0;">
+      <label>Display</label>
+      <select class="ih-select" name="local_show">
+        <option value="" {% if local_show != "all" %}selected{% endif %}>100 / page</option>
+        <option value="all" {% if local_show == "all" %}selected{% endif %}>Show all ({{ local_filtered_count }})</option>
+      </select>
+    </div>
+    <button type="submit" class="ih-btn ih-btn-primary">Apply</button>
+    <a href="/admin/leads/instantly/leads/" class="ih-btn ih-btn-ghost">Reset</a>
+    <span style="font-size:12px;color:var(--body-quiet-color);margin-left:auto;">
+      {% if local_page_obj %}
+        Showing {{ local_page_obj.start_index }}&ndash;{{ local_page_obj.end_index }} of {{ local_filtered_count }}
+      {% else %}
+        Showing all {{ local_businesses|length }}
+      {% endif %}
+    </span>
+  </form>
+
+  <div class="ih-table-wrap" style="max-height:460px;overflow-y:auto;">
     <table class="ih-table">
       <thead>
         <tr>
-          <th><input type="checkbox" onclick="document.querySelectorAll('.biz-cb').forEach(cb => cb.checked = this.checked)"></th>
+          <th><input type="checkbox" id="biz-select-all" onclick="document.querySelectorAll('.biz-cb').forEach(cb => cb.checked = this.checked)"></th>
           <th>Business</th>
           <th>Email</th>
           <th>Category / Location</th>
@@ -150,6 +198,23 @@
       </tbody>
     </table>
   </div>
+
+  {% if local_page_obj and local_page_obj.paginator.num_pages > 1 %}
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;gap:8px;flex-wrap:wrap;">
+    <span style="font-size:12px;color:var(--body-quiet-color);">
+      Page {{ local_page_obj.number }} of {{ local_page_obj.paginator.num_pages }}
+    </span>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+      {% if local_page_obj.has_previous %}
+      <a class="ih-btn ih-btn-ghost ih-btn-sm" href="?local_page={{ local_page_obj.previous_page_number }}&local_search={{ local_search|urlencode }}&local_status={{ local_status|urlencode }}&campaign={{ campaign_filter|urlencode }}&list_id={{ list_filter|urlencode }}&search={{ search|urlencode }}">&larr; Previous</a>
+      {% endif %}
+      <a class="ih-btn ih-btn-ghost ih-btn-sm" href="?local_show=all&local_search={{ local_search|urlencode }}&local_status={{ local_status|urlencode }}&campaign={{ campaign_filter|urlencode }}&list_id={{ list_filter|urlencode }}&search={{ search|urlencode }}">Show All ({{ local_filtered_count }})</a>
+      {% if local_page_obj.has_next %}
+      <a class="ih-btn ih-btn-ghost ih-btn-sm" href="?local_page={{ local_page_obj.next_page_number }}&local_search={{ local_search|urlencode }}&local_status={{ local_status|urlencode }}&campaign={{ campaign_filter|urlencode }}&list_id={{ list_filter|urlencode }}&search={{ search|urlencode }}">Next &rarr;</a>
+      {% endif %}
+    </div>
+  </div>
+  {% endif %}
 </div>
 
 <!-- Search & List Leads -->
@@ -319,29 +384,75 @@
     return false;
   }
 
-  async function pushSelectedBusinesses(btn) {
-    const ids = Array.from(document.querySelectorAll(".biz-cb:checked")).map(el => parseInt(el.value, 10));
-    if (!ids.length) return ihToast("Select at least one local business", false);
+  async function syncLeadsWithInstantly(btn) {
     btn.disabled = true;
     const prev = btn.textContent;
-    btn.textContent = "Pushing...";
+    btn.textContent = "Syncing...";
     try {
-      const resp = await fetch("/admin/leads/instantly/api/push-businesses/", {
+      const resp = await fetch("/admin/leads/instantly/api/sync-leads/", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-CSRFToken": ihGetCsrfToken() },
-        body: JSON.stringify({
-          business_ids: ids,
-          campaign_id: document.getElementById("push-campaign-id").value || "",
-          require_preview: document.getElementById("push-require-preview").checked,
-        }),
       });
       const json = await resp.json();
       if (!resp.ok || !json.ok) {
-        ihToast(json.error || "Push failed", false);
-        ihShowResponse("push-businesses (ERROR)", json);
-      } else {
+        ihToast(json.error || "Sync failed", false);
+        ihShowResponse("sync-leads (ERROR)", json);
+        return;
+      }
+      const d = json.data || {};
+      ihToast(
+        "Synced " + (d.campaigns_checked || 0) + " campaign(s): "
+        + (d.marked_added || 0) + " marked Added, "
+        + (d.cleared_removed || 0) + " cleared back to Ready",
+        true
+      );
+      ihShowResponse("sync-leads", d);
+      setTimeout(() => window.location.reload(), 900);
+    } catch (err) {
+      ihToast("Network error: " + err.message, false);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prev;
+    }
+  }
+
+  async function pushSelectedBusinesses(btn) {
+    const ids = Array.from(document.querySelectorAll(".biz-cb:checked")).map(el => parseInt(el.value, 10));
+    if (!ids.length) return ihToast("Select at least one local business", false);
+    const campaignId = document.getElementById("push-campaign-id").value || "";
+    const requirePreview = document.getElementById("push-require-preview").checked;
+
+    btn.disabled = true;
+    const prev = btn.textContent;
+    const allResults = {};
+    let hadError = false;
+    const chunkSize = 100;
+    try {
+      for (let i = 0; i < ids.length; i += chunkSize) {
+        const chunk = ids.slice(i, i + chunkSize);
+        btn.textContent = "Pushing " + Math.min(i + chunk.length, ids.length) + "/" + ids.length + "...";
+        const resp = await fetch("/admin/leads/instantly/api/push-businesses/", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-CSRFToken": ihGetCsrfToken() },
+          body: JSON.stringify({
+            business_ids: chunk,
+            campaign_id: campaignId,
+            require_preview: requirePreview,
+          }),
+        });
+        const json = await resp.json();
+        if (!resp.ok || !json.ok) {
+          hadError = true;
+          ihToast(json.error || "Push failed", false);
+          ihShowResponse("push-businesses (ERROR)", json);
+          break;
+        }
+        Object.assign(allResults, json.results || {});
+      }
+      if (!hadError) {
         ihToast("Finished pushing " + ids.length + " business(es)", true);
-        ihShowResponse("push-businesses", json.results);
+        ihShowResponse("push-businesses", allResults);
+        setTimeout(() => window.location.reload(), 900);
       }
     } finally {
       btn.disabled = false;

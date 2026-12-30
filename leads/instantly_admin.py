@@ -10,6 +10,7 @@ from typing import Any
 
 from django.conf import settings
 from django.contrib import admin
+from django.core.paginator import Paginator
 from django.db.models import Q
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import render
@@ -220,12 +221,47 @@ def instantly_leads_view(request: HttpRequest) -> HttpResponse:
     )
     campaigns_data, _ = _safe_call(campaigns.list_campaigns, limit=100)
     lists_data, _ = _safe_call(lead_lists.list_lead_lists, limit=100)
-    local_ready_businesses = (
+    local_search = request.GET.get("local_search", "").strip()
+    local_status = request.GET.get("local_status", "").strip()
+    local_show = request.GET.get("local_show", "").strip().lower()
+    local_page_raw = request.GET.get("local_page", "1").strip()
+
+    base_local_qs = (
         Business.objects
         .filter(do_not_contact=False, email__isnull=False)
         .exclude(email="")
-        .order_by("-is_outdated", "-updated_at")[:50]
     )
+    local_total_count = base_local_qs.count()
+    local_ready_count = base_local_qs.filter(instantly_added_at__isnull=True).count()
+    local_added_count = base_local_qs.filter(instantly_added_at__isnull=False).count()
+
+    local_qs = base_local_qs
+    if local_search:
+        local_qs = local_qs.filter(
+            Q(name__icontains=local_search)
+            | Q(email__icontains=local_search)
+            | Q(location__icontains=local_search)
+            | Q(category__icontains=local_search)
+        )
+    if local_status == "ready":
+        local_qs = local_qs.filter(instantly_added_at__isnull=True)
+    elif local_status == "added":
+        local_qs = local_qs.filter(instantly_added_at__isnull=False)
+    elif local_status == "outdated":
+        local_qs = local_qs.filter(is_outdated=True)
+    elif local_status == "no_website":
+        local_qs = local_qs.filter(Q(has_website=False) | Q(website__isnull=True) | Q(website=""))
+
+    local_qs = local_qs.order_by("instantly_added_at", "-is_outdated", "-updated_at")
+    local_filtered_count = local_qs.count()
+
+    local_page_obj = None
+    if local_show == "all":
+        local_ready_businesses = list(local_qs)
+    else:
+        paginator = Paginator(local_qs, 100)
+        local_page_obj = paginator.get_page(local_page_raw if local_page_raw.isdigit() else 1)
+        local_ready_businesses = list(local_page_obj.object_list)
 
     ctx.update(
         {
@@ -234,6 +270,14 @@ def instantly_leads_view(request: HttpRequest) -> HttpResponse:
             "campaigns_items": (campaigns_data or {}).get("items", []) if isinstance(campaigns_data, dict) else [],
             "lead_lists_items": (lists_data or {}).get("items", []) if isinstance(lists_data, dict) else [],
             "local_businesses": local_ready_businesses,
+            "local_page_obj": local_page_obj,
+            "local_search": local_search,
+            "local_status": local_status,
+            "local_show": local_show,
+            "local_total_count": local_total_count,
+            "local_ready_count": local_ready_count,
+            "local_added_count": local_added_count,
+            "local_filtered_count": local_filtered_count,
             "api_error": err,
             "campaign_filter": campaign_filter or "",
             "list_filter": list_filter or "",
@@ -507,6 +551,7 @@ def instantly_api_execute_view(request: HttpRequest) -> JsonResponse:
 
     try:
         result = invoke_operation(operation_key, params, client=client)
+        _clear_local_status_if_deleted(operation_key, params)
         return JsonResponse({"ok": True, "operation": operation_key, "data": result})
     except KeyError as exc:
         return JsonResponse({"ok": False, "error": str(exc)}, status=404)
@@ -526,6 +571,45 @@ def instantly_api_execute_view(request: HttpRequest) -> JsonResponse:
         )
     except Exception as exc:  # noqa: BLE001
         logger.exception("Instantly API execute failed for %s", operation_key)
+        return JsonResponse({"ok": False, "error": str(exc)}, status=500)
+
+
+def _clear_local_status_if_deleted(operation_key: str, params: dict[str, Any]) -> None:
+    """Keep local ``instantly_added_at`` in sync when leads are deleted via this admin UI."""
+    deleted_ids: list[str] = []
+    if operation_key == "leads.delete":
+        lead_id = str(params.get("lead_id") or "").strip()
+        if lead_id:
+            deleted_ids.append(lead_id)
+    elif operation_key == "leads.bulk_delete":
+        raw_ids = params.get("ids") or []
+        if isinstance(raw_ids, list):
+            deleted_ids.extend(str(i).strip() for i in raw_ids if str(i).strip())
+    if deleted_ids:
+        Business.objects.filter(instantly_lead_id__in=deleted_ids).update(
+            instantly_added_at=None,
+            instantly_lead_id="",
+            instantly_campaign_id="",
+        )
+
+
+@require_POST
+def instantly_sync_leads_view(request: HttpRequest) -> JsonResponse:
+    """Two-way sync local Business ``instantly_added_at`` flags with live Instantly campaigns."""
+    from .tasks import reconcile_instantly_leads
+
+    try:
+        result = reconcile_instantly_leads(include_all_campaigns=True, clear_missing=True)
+        return JsonResponse({"ok": True, "data": result})
+    except InstantlyConfigError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+    except InstantlyAPIError as exc:
+        return JsonResponse(
+            {"ok": False, "error": exc.message, "status_code": exc.status_code, "details": exc.payload},
+            status=exc.status_code or 502,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Instantly lead sync failed")
         return JsonResponse({"ok": False, "error": str(exc)}, status=500)
 
 
@@ -751,6 +835,7 @@ def get_instantly_admin_urls() -> list:
         path("leads/instantly/explorer/", admin.site.admin_view(instantly_explorer_view), name="instantly-explorer"),
         path("leads/instantly/api/execute/", admin.site.admin_view(instantly_api_execute_view), name="instantly-api-execute"),
         path("leads/instantly/api/push-businesses/", admin.site.admin_view(instantly_push_businesses_view), name="instantly-push-businesses"),
+        path("leads/instantly/api/sync-leads/", admin.site.admin_view(instantly_sync_leads_view), name="instantly-sync-leads"),
         path("leads/instantly/api/deploy-email-flow/", admin.site.admin_view(instantly_deploy_email_flow_view), name="instantly-deploy-email-flow"),
     ]
 

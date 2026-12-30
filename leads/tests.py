@@ -1107,3 +1107,151 @@ class DailyCheckUnaddedEmailsAndOutreachTests(TestCase):
         resp = client.get("/admin/leads/outreachqueue/check-unadded/")
         self.assertEqual(resp.status_code, 302)
         mock_delay.assert_called_once()
+
+
+class LeadsManagerListingAndSyncTests(TestCase):
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+
+        User = get_user_model()
+        self.staff = User.objects.create_user(
+            email="leadsadmin@cosycontent.com",
+            password="strong-test-password-123",
+            is_staff=True,
+            is_superuser=True,
+        )
+        self.client = Client()
+        self.client.force_login(self.staff)
+
+    @patch.dict("os.environ", {"INSTANTLY_API_KEY": ""}, clear=False)
+    def test_leads_page_shows_more_than_50_businesses_and_supports_filters_and_all(self):
+        # Create 120 businesses with emails (105 ready, 15 added)
+        for i in range(120):
+            Business.objects.create(
+                name=f"Trade Biz {i:03d}",
+                category="plumbing" if i % 2 == 0 else "roofing",
+                location="Luton",
+                email=f"biz{i:03d}@trades.co.uk",
+                website=f"https://biz{i:03d}.co.uk" if i % 3 else None,
+                has_website=bool(i % 3),
+                is_outdated=bool(i % 2 == 0),
+                instantly_added_at=timezone.now() if i >= 105 else None,
+            )
+
+        # Default page 1 shows 100 (not capped at 50)
+        resp1 = self.client.get("/admin/leads/instantly/leads/")
+        self.assertEqual(resp1.status_code, 200)
+        self.assertEqual(resp1.context["local_total_count"], 120)
+        self.assertEqual(resp1.context["local_ready_count"], 105)
+        self.assertEqual(resp1.context["local_added_count"], 15)
+        self.assertEqual(len(resp1.context["local_businesses"]), 100)
+
+        # Page 2 shows remaining 20
+        resp2 = self.client.get("/admin/leads/instantly/leads/?local_page=2")
+        self.assertEqual(len(resp2.context["local_businesses"]), 20)
+
+        # Show all returns all 120
+        resp_all = self.client.get("/admin/leads/instantly/leads/?local_show=all")
+        self.assertEqual(len(resp_all.context["local_businesses"]), 120)
+
+        # Status=ready filters to 105; search narrows cleanly
+        resp_ready = self.client.get("/admin/leads/instantly/leads/?local_status=ready&local_show=all")
+        self.assertEqual(len(resp_ready.context["local_businesses"]), 105)
+        resp_search = self.client.get("/admin/leads/instantly/leads/?local_search=biz042")
+        self.assertEqual(len(resp_search.context["local_businesses"]), 1)
+
+    @patch.dict(
+        "os.environ",
+        {"INSTANTLY_API_KEY": "k", "INSTANTLY_CAMPAIGN_ID": "camp-main"},
+    )
+    @patch("leads.services.instantly.campaigns.list_campaigns")
+    @patch("leads.tasks.instantly_leads_api.list_leads")
+    def test_sync_endpoint_marks_added_and_clears_removed_from_instantly(self, mock_list_leads, mock_list_campaigns):
+        # 1. Local business still marked un-added, but exists in Instantly -> mark Added
+        biz_present = _make_business(
+            name="Present Biz",
+            email="present@biz.co.uk",
+            instantly_added_at=None,
+        )
+        # 2. Local business marked Added in camp-main, but REMOVED from Instantly -> clear back to Ready
+        biz_removed = _make_business(
+            name="Removed Biz",
+            email="removed@biz.co.uk",
+            instantly_added_at=timezone.now(),
+            instantly_lead_id="lead-old-1",
+            instantly_campaign_id="camp-main",
+        )
+        mock_list_campaigns.return_value = {
+            "items": [{"id": "camp-main", "name": "Main"}],
+            "next_starting_after": None,
+        }
+        mock_list_leads.return_value = {
+            "items": [{"id": "lead-new-1", "email": "present@biz.co.uk"}],
+            "next_starting_after": None,
+        }
+
+        resp = self.client.post(
+            "/admin/leads/instantly/api/sync-leads/",
+            data="{}",
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()["data"]
+        self.assertEqual(data["marked_added"], 1)
+        self.assertEqual(data["cleared_removed"], 1)
+
+        biz_present.refresh_from_db()
+        biz_removed.refresh_from_db()
+        self.assertIsNotNone(biz_present.instantly_added_at)
+        self.assertEqual(biz_present.instantly_lead_id, "lead-new-1")
+        self.assertIsNone(biz_removed.instantly_added_at)
+        self.assertEqual(biz_removed.instantly_lead_id, "")
+        self.assertEqual(biz_removed.instantly_campaign_id, "")
+
+    @patch.dict("os.environ", {"INSTANTLY_API_KEY": "k", "INSTANTLY_CAMPAIGN_ID": "camp-main"})
+    @patch("leads.tasks.instantly_leads_api.list_leads")
+    def test_reconcile_does_not_clear_when_pagination_truncated(self, mock_list_leads):
+        from .tasks import reconcile_instantly_leads
+
+        biz_added = _make_business(
+            name="Safe Biz",
+            email="safe@biz.co.uk",
+            instantly_added_at=timezone.now(),
+            instantly_lead_id="lead-safe",
+            instantly_campaign_id="camp-main",
+        )
+        # Never finishes pagination within max_pages=1
+        mock_list_leads.return_value = {
+            "items": [{"id": "other", "email": "other@biz.co.uk"}],
+            "next_starting_after": "cursor-2",
+        }
+        res = reconcile_instantly_leads(campaign_ids=["camp-main"], clear_missing=True, max_pages=1)
+        self.assertFalse(res["complete"])
+        self.assertEqual(res["cleared_removed"], 0)
+        biz_added.refresh_from_db()
+        self.assertIsNotNone(biz_added.instantly_added_at)
+
+    @patch.dict("os.environ", {"INSTANTLY_API_KEY": "test-key"})
+    @patch("leads.services.instantly.client.requests.request")
+    def test_delete_lead_in_admin_clears_local_added_status(self, mock_req):
+        biz = _make_business(
+            name="Deleted In UI",
+            email="delui@biz.co.uk",
+            instantly_added_at=timezone.now(),
+            instantly_lead_id="lead-del-99",
+            instantly_campaign_id="camp-1",
+        )
+        ok_resp = MagicMock(status_code=200, text='{"deleted": true}')
+        ok_resp.json.return_value = {"deleted": True}
+        mock_req.return_value = ok_resp
+
+        resp = self.client.post(
+            "/admin/leads/instantly/api/execute/",
+            data=json.dumps({"operation": "leads.delete", "params": {"lead_id": "lead-del-99"}}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        biz.refresh_from_db()
+        self.assertIsNone(biz.instantly_added_at)
+        self.assertEqual(biz.instantly_lead_id, "")
+        self.assertEqual(biz.instantly_campaign_id, "")
