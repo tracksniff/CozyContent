@@ -566,17 +566,26 @@ def generate_missing_previews(limit: int | None = None) -> dict:
     return {"queued": len(candidates)}
 
 
-def _fetch_instantly_campaign_emails(campaign_ids: list[str], max_pages: int = 50) -> dict[str, tuple[str, str]]:
-    """Return ``{email_lower: (lead_id, campaign_id)}`` for leads already in Instantly."""
+def _fetch_instantly_campaign_emails_checked(
+    campaign_ids: list[str],
+    max_pages: int = 50,
+) -> tuple[dict[str, tuple[str, str]], bool]:
+    """Return ``({email_lower: (lead_id, campaign_id)}, complete)`` for leads in Instantly.
+
+    ``complete`` is ``False`` if any campaign hit ``max_pages`` so callers know not
+    to treat unreturned leads as deleted from Instantly.
+    """
     import os
 
     api_key = os.getenv("INSTANTLY_API_KEY") or getattr(settings, "INSTANTLY_API_KEY", None)
     if not api_key or not campaign_ids:
-        return {}
+        return {}, False
 
     found: dict[str, tuple[str, str]] = {}
+    complete = True
     for cid in campaign_ids:
         starting_after: str | None = None
+        finished_campaign = False
         for _ in range(max_pages):
             data = instantly_leads_api.list_leads(
                 campaign=cid,
@@ -593,16 +602,24 @@ def _fetch_instantly_campaign_emails(campaign_ids: list[str], max_pages: int = 5
                     found[email] = (lead_id, cid)
             next_cursor = data.get("next_starting_after") if isinstance(data, dict) else None
             if not next_cursor or not items:
+                finished_campaign = True
                 break
             starting_after = str(next_cursor)
+        if not finished_campaign:
+            complete = False
+    return found, complete
+
+
+def _fetch_instantly_campaign_emails(campaign_ids: list[str], max_pages: int = 50) -> dict[str, tuple[str, str]]:
+    """Return ``{email_lower: (lead_id, campaign_id)}`` for leads already in Instantly."""
+    found, _ = _fetch_instantly_campaign_emails_checked(campaign_ids, max_pages=max_pages)
     return found
 
 
-def _sync_existing_instantly_leads() -> int:
-    """Mark local un-added businesses that already exist in configured Instantly campaigns."""
+def _configured_instantly_campaign_ids() -> list[str]:
     import os
 
-    campaign_ids = []
+    campaign_ids: list[str] = []
     for raw in (
         os.getenv("INSTANTLY_CAMPAIGN_ID") or getattr(settings, "INSTANTLY_CAMPAIGN_ID", ""),
         os.getenv("INSTANTLY_NO_WEBSITE_CAMPAIGN_ID") or getattr(settings, "INSTANTLY_NO_WEBSITE_CAMPAIGN_ID", ""),
@@ -610,45 +627,120 @@ def _sync_existing_instantly_leads() -> int:
         cid = (raw or "").strip()
         if cid and cid not in campaign_ids:
             campaign_ids.append(cid)
+    return campaign_ids
 
-    if not campaign_ids:
-        return 0
 
-    try:
-        instantly_emails = _fetch_instantly_campaign_emails(campaign_ids)
-    except (InstantlyConfigError, InstantlyAPIError, Exception) as exc:  # noqa: BLE001
-        logger.warning("Instantly lead sync skipped during unadded-email check: %s", exc)
-        return 0
+def reconcile_instantly_leads(
+    *,
+    campaign_ids: list[str] | None = None,
+    include_all_campaigns: bool = False,
+    clear_missing: bool = True,
+    max_pages: int = 50,
+) -> dict:
+    """Two-way sync between local ``Business.instantly_added_at`` and Instantly.
 
-    if not instantly_emails:
-        return 0
+    - Marks local businesses found in Instantly as added (and refreshes IDs).
+    - Clears ``instantly_added_at`` / ``instantly_lead_id`` / ``instantly_campaign_id``
+      when a lead was removed from Instantly (only when every queried campaign
+      finished paginating cleanly without errors).
+    """
+    from .services.instantly import campaigns as instantly_campaigns_api
 
+    target_ids: list[str] = []
+    for cid in (campaign_ids if campaign_ids is not None else _configured_instantly_campaign_ids()):
+        clean = (cid or "").strip()
+        if clean and clean not in target_ids:
+            target_ids.append(clean)
+
+    all_campaigns_listed = True
+    if include_all_campaigns:
+        try:
+            starting_after: str | None = None
+            listed_complete = False
+            for _ in range(10):
+                resp = instantly_campaigns_api.list_campaigns(limit=100, starting_after=starting_after)
+                items = resp.get("items", []) if isinstance(resp, dict) else []
+                for item in items:
+                    if isinstance(item, dict):
+                        cid = str(item.get("id") or "").strip()
+                        if cid and cid not in target_ids:
+                            target_ids.append(cid)
+                next_cursor = resp.get("next_starting_after") if isinstance(resp, dict) else None
+                if not next_cursor or not items:
+                    listed_complete = True
+                    break
+                starting_after = str(next_cursor)
+            all_campaigns_listed = listed_complete
+        except (InstantlyConfigError, InstantlyAPIError, Exception) as exc:  # noqa: BLE001
+            all_campaigns_listed = False
+            logger.warning("Could not list all Instantly campaigns for sync: %s", exc)
+
+    if not target_ids:
+        return {
+            "campaigns_checked": 0,
+            "instantly_emails_found": 0,
+            "marked_added": 0,
+            "cleared_removed": 0,
+            "complete": False,
+        }
+
+    instantly_emails, fetch_complete = _fetch_instantly_campaign_emails_checked(target_ids, max_pages=max_pages)
+    target_id_set = set(target_ids)
     now = timezone.now()
-    unadded = list(
+
+    all_with_email = list(
         Business.objects
-        .filter(instantly_added_at__isnull=True, email__isnull=False)
+        .filter(email__isnull=False)
         .exclude(email="")
     )
-    synced_ids: list[int] = []
-    for biz in unadded:
-        match = instantly_emails.get((biz.email or "").strip().lower())
-        if not match:
-            continue
-        lead_id, cid = match
-        biz.instantly_added_at = now
-        update_fields = ["instantly_added_at", "updated_at"]
-        if lead_id and not biz.instantly_lead_id:
-            biz.instantly_lead_id = lead_id[:100]
-            update_fields.append("instantly_lead_id")
-        if cid and not biz.instantly_campaign_id:
-            biz.instantly_campaign_id = cid[:100]
-            update_fields.append("instantly_campaign_id")
-        biz.save(update_fields=update_fields)
-        synced_ids.append(biz.pk)
 
-    if synced_ids:
+    marked_added_ids: list[int] = []
+    cleared_removed_ids: list[int] = []
+
+    for biz in all_with_email:
+        email_lower = (biz.email or "").strip().lower()
+        match = instantly_emails.get(email_lower)
+
+        if match:
+            lead_id, cid = match
+            update_fields: list[str] = []
+            if not biz.instantly_added_at:
+                biz.instantly_added_at = now
+                update_fields.append("instantly_added_at")
+                marked_added_ids.append(biz.pk)
+            if lead_id and biz.instantly_lead_id != lead_id[:100]:
+                biz.instantly_lead_id = lead_id[:100]
+                update_fields.append("instantly_lead_id")
+            if cid and biz.instantly_campaign_id != cid[:100]:
+                biz.instantly_campaign_id = cid[:100]
+                update_fields.append("instantly_campaign_id")
+            if update_fields:
+                update_fields.append("updated_at")
+                biz.save(update_fields=update_fields)
+        elif (
+            clear_missing
+            and fetch_complete
+            and (not include_all_campaigns or all_campaigns_listed)
+            and biz.instantly_added_at is not None
+        ):
+            # Don't clear a lead known to belong to a campaign we didn't scan.
+            if not biz.instantly_campaign_id or biz.instantly_campaign_id in target_id_set:
+                biz.instantly_added_at = None
+                biz.instantly_lead_id = ""
+                biz.instantly_campaign_id = ""
+                biz.save(
+                    update_fields=[
+                        "instantly_added_at",
+                        "instantly_lead_id",
+                        "instantly_campaign_id",
+                        "updated_at",
+                    ]
+                )
+                cleared_removed_ids.append(biz.pk)
+
+    if marked_added_ids:
         OutreachQueue.objects.filter(
-            business_id__in=synced_ids,
+            business_id__in=marked_added_ids,
             status=OutreachQueue.STATUS_QUEUED,
         ).update(
             status=OutreachQueue.STATUS_SENT,
@@ -656,7 +748,24 @@ def _sync_existing_instantly_leads() -> int:
             last_error="Synced from existing Instantly campaign",
             updated_at=now,
         )
-    return len(synced_ids)
+
+    return {
+        "campaigns_checked": len(target_ids),
+        "instantly_emails_found": len(instantly_emails),
+        "marked_added": len(marked_added_ids),
+        "cleared_removed": len(cleared_removed_ids),
+        "complete": fetch_complete and (not include_all_campaigns or all_campaigns_listed),
+    }
+
+
+def _sync_existing_instantly_leads() -> int:
+    """Reconcile local businesses against configured Instantly campaigns."""
+    try:
+        res = reconcile_instantly_leads(include_all_campaigns=False, clear_missing=True)
+        return int(res.get("marked_added", 0))
+    except (InstantlyConfigError, InstantlyAPIError, Exception) as exc:  # noqa: BLE001
+        logger.warning("Instantly lead sync skipped during unadded-email check: %s", exc)
+        return 0
 
 
 def _outreach_eligibility_reason(business: Business) -> str | None:
